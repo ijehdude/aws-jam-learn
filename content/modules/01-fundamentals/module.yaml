@@ -1,0 +1,37 @@
+slug: fundamentals
+number: 1
+title: "Architecting Fundamentals Review"
+frame: >
+  A team wants to launch in Europe next quarter. Your CFO asks why the same
+  workload costs 14% more in Frankfurt than in Ireland, your lawyer asks where
+  the data physically sits, and your on-call engineer asks what happens at
+  3 a.m. when a data centre loses power. All three answers start in the same
+  place.
+estimatedMinutes: 70
+objectives:
+  - Choose a Region for a workload and defend the choice on latency, cost, residency and service availability
+  - Explain what fails when an Availability Zone fails, and what does not
+  - Place a responsibility on the right side of the shared responsibility line for any given service
+  - Pick the right front door to the AWS API for a task — console, CLI, SDK or infrastructure as code
+  - Use the six Well-Architected pillars to name the trade-off a design is making
+domains: [resilient, performant, cost, secure]
+concepts:
+  - region
+  - availability-zone
+  - global-infrastructure
+  - edge-location
+  - local-zone
+  - shared-responsibility
+  - infrastructure-model
+  - api-surface
+  - iac
+  - well-architected
+  - pillar-operational-excellence
+  - pillar-security
+  - pillar-reliability
+  - pillar-performance
+  - pillar-cost
+  - pillar-sustainability
+  - service-scope
+  - service-quota
+prerequisites: []

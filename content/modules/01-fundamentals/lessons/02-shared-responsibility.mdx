@@ -1,0 +1,85 @@
+---
+slug: shared-responsibility
+title: The shared responsibility model
+summary: Where the line between you and AWS falls, why it moves service by service, and how to tell which side a given failure lands on.
+estimatedMinutes: 11
+concepts: [shared-responsibility, infrastructure-model, pillar-security]
+---
+
+Every AWS security incident post-mortem eventually reaches one sentence: *we thought AWS was handling that*. The shared responsibility model exists so that sentence has a checkable answer.
+
+<Diagram id="shared-responsibility" />
+
+## The one-line version
+
+**AWS is responsible for security *of* the cloud. You are responsible for security *in* it.**
+
+That is easy to recite and does not help much, because the interesting question is where the boundary sits for *this* service. And the boundary moves.
+
+## The line moves with how managed the service is
+
+<Compare
+  columns={['EC2', 'RDS', 'S3 / Lambda']}
+  rows={[
+    { label: 'Physical, hypervisor', values: ['AWS', 'AWS', 'AWS'] },
+    { label: 'Guest OS patching', values: ['You', 'AWS', 'Not applicable'] },
+    { label: 'Database engine patching', values: ['You', 'AWS — in a window you choose', 'Not applicable'] },
+    { label: 'Network / firewall rules', values: ['You', 'You (security groups)', 'You (policies, endpoints)'] },
+    { label: 'Encryption choice', values: ['You', 'You', 'You'] },
+    { label: 'Who can read the data', values: ['You', 'You', 'You'] },
+    { label: 'Backups', values: ['You', 'AWS runs them; you set retention', 'You (versioning, replication)'] },
+  ]}
+  chooseWhen={[
+    'You need control the managed service will not give you — a specific kernel, an unsupported engine version, an agent that must run on the host.',
+    'You want the patching, backup and failover work to belong to somebody else, and you can live inside the supported configuration.',
+  ]}
+/>
+
+Read the middle rows again. Moving from EC2 to RDS did not make you more secure in general — it moved *specific* responsibilities across the line. What stayed on your side in every column is the row that matters most: **who can read the data**.
+
+<Callout type="security">
+Three things are yours in every service, without exception: your data, who can access it, and how it is encrypted. No amount of moving up the managed-service stack transfers those.
+</Callout>
+
+## The failures this predicts
+
+<Compare
+  columns={['A public S3 bucket leaks customer records', 'A hypervisor vulnerability allows cross-tenant reads']}
+  rows={[
+    { label: 'Whose failure', values: ['Yours', "AWS's"] },
+    { label: 'Which layer', values: ['Access control — always the customer', 'Virtualisation — always AWS'] },
+    { label: 'What fixes it', values: ['Block Public Access, bucket policy, review', 'AWS patches the fleet; you may never hear about it'] },
+    { label: 'What you owe afterwards', values: ['Notification, remediation, a control that stops a repeat', 'Nothing — but read the security bulletin'] },
+  ]}
+  chooseWhen={[
+    'The failure is in configuration, identity, data or code: it is yours, whatever service it happened in.',
+    'The failure is in hardware, the hypervisor, or the managed platform itself: it is AWS’s.',
+  ]}
+/>
+
+<Callout type="gotcha">
+"AWS is responsible for the physical security of the data centre" is true and almost never the answer to an exam question, because almost no realistic scenario turns on it. When a question describes something going wrong, it is nearly always describing a customer-side misconfiguration.
+</Callout>
+
+## Infrastructure models
+
+The same line explains why teams move at all.
+
+- **On-premises** — you own everything from the concrete up, including the capacity forecast you have to make eighteen months early.
+- **Hybrid** — some workloads stay, usually because of latency to a physical thing or a licence that cannot move.
+- **Cloud-native** — you own the top of the stack and rent the rest, and capacity becomes a runtime decision rather than a procurement one.
+
+<Decision
+  question="An auditor asks who is responsible for patching the operating system underneath an Aurora database. What do you tell them?"
+  options={[
+    { id: 'a', text: 'The customer, during a maintenance window they schedule' },
+    { id: 'b', text: 'AWS — the customer has no access to that operating system' },
+    { id: 'c', text: 'Shared: AWS provides the patch, the customer applies it' },
+  ]}
+  answer="b"
+  reveal="With a managed database there is no host to log into, so there is nothing for the customer to patch — which rules out (a) and (c). What the customer *does* control is the maintenance window in which AWS applies engine updates, and that is the detail people are half-remembering when they answer (c). The useful test: if you cannot get a shell on it, you cannot be responsible for patching it."
+/>
+
+## The decision this enables
+
+Given any incident and any service, you can now place it on the right side of the line before arguing about it — and, more usefully, work out which controls you were supposed to have and did not.

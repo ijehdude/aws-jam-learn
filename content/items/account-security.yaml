@@ -1,0 +1,1035 @@
+# Module 2 — Account Security.
+# Options are shuffled when served; no prose here names a position.
+
+# ────────────────────── policy evaluation ────────────────────────────
+
+- id: sec-explicit-deny-01
+  type: mcq
+  module: account-security
+  domain: secure
+  concepts: [policy-evaluation, identity-policy]
+  difficulty: easy
+  stem: >
+    A role has an identity policy allowing s3:* on all resources, and a second
+    identity policy explicitly denying s3:DeleteObject on one bucket. The role
+    calls DeleteObject on that bucket. What happens?
+  options:
+    - id: a
+      text: "Denied — an explicit deny overrides any allow"
+      correct: true
+      why: >
+        Explicit deny is evaluated first and ends evaluation immediately.
+        Nothing later in the order can overturn it, and the number of allows
+        does not matter.
+    - id: b
+      text: "Allowed — the broader allow was attached first, so it takes precedence"
+      correct: false
+      why: >
+        Attachment order has no meaning in IAM. Policies are a set, not a
+        sequence.
+      constraint_flip: >
+        Order genuinely decides the outcome in a network ACL, where numbered
+        rules are evaluated in sequence until one matches. Carrying that model
+        into IAM is the usual source of this belief.
+    - id: c
+      text: "Allowed — deny statements only apply to resource-based policies"
+      correct: false
+      why: >
+        Deny works identically in identity policies, resource policies, SCPs
+        and boundaries. It is the one effect that behaves the same everywhere.
+      constraint_flip: >
+        The *Principal* element really is resource-policy-only — that is the
+        genuine asymmetry between the two policy types, and probably what is
+        being half-remembered here.
+    - id: d
+      text: "It depends on whether the bucket has a bucket policy"
+      correct: false
+      why: >
+        A bucket policy could add another deny. It cannot remove one that
+        already exists in the identity policy.
+      constraint_flip: >
+        The bucket policy becomes decisive when the caller is in a *different*
+        account — there both sides must allow, so the bucket policy can turn an
+        otherwise-permitted request into a denial.
+  explanation: >
+    Explicit deny is absolute. This makes deny the right tool for guardrails
+    that must hold regardless of what else gets attached later — and the wrong
+    tool for day-to-day permissions, where it becomes impossible to reason about.
+  reference:
+    - label: "Policy evaluation logic"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html"
+  variants: 3
+
+- id: sec-eval-order-02
+  type: ordering
+  module: account-security
+  domain: secure
+  concepts: [policy-evaluation, scp, resource-policy, permission-boundary]
+  difficulty: hard
+  stem: >
+    Arrange the stages of IAM policy evaluation in the order they are applied
+    to a request.
+  constraint_flip: >
+    This order holds within a single account. Cross-account, the request is
+    evaluated twice — once in the calling account and once in the resource
+    owner's — and both must allow. A resource policy that would be sufficient
+    on its own inside one account is only half the answer across two.
+  steps:
+    - id: deny
+      text: "Explicit deny in any policy"
+      why: >
+        Evaluated first and final. Nothing below can overturn it, which is what
+        makes deny suitable for guardrails.
+    - id: scp
+      text: "Service control policies"
+      why: >
+        The organisation's ceiling. If it does not allow the action, no policy
+        inside the account can rescue it.
+    - id: resource
+      text: "Resource-based policy"
+      why: >
+        The only policy type that names a principal. Within one account an
+        allow here can be sufficient on its own.
+    - id: boundary
+      text: "Permissions boundary and session policies"
+      why: >
+        Further ceilings, scoped to a single principal or a single session.
+        Like SCPs, they cap rather than grant.
+    - id: identity
+      text: "Identity-based policy"
+      why: >
+        The last chance to allow. If nothing has allowed the request by this
+        point, the implicit deny that it started with stands.
+  explanation: >
+    Deny first, then each ceiling from widest to narrowest, then the grant.
+    Knowing this order turns "why is this denied?" from a guess into a
+    five-step walk with an answer at the end.
+  reference:
+    - label: "Policy evaluation logic"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html"
+  variants: 0
+
+- id: sec-eval-hotspot-03
+  type: hotspot
+  module: account-security
+  domain: secure
+  concepts: [policy-evaluation, scp]
+  difficulty: medium
+  diagram: policy-evaluation
+  stem: >
+    An account administrator holding AdministratorAccess cannot launch an
+    instance in us-east-1, and there is no deny statement anywhere in the
+    account. Click the stage of evaluation that is rejecting the request.
+  constraint_flip: >
+    If the same administrator were blocked in a Region the organisation
+    permits, the SCP would not be the culprit — the answer would be a
+    permissions boundary on that specific principal, which is the next ceiling
+    down and the one that is scoped to an individual rather than an account.
+  regions:
+    - id: scp
+      label: "Service control policies allow it?"
+      x: 30
+      y: 33
+      w: 40
+      h: 11
+      correct: true
+      why: >
+        An SCP is a ceiling above the account. AdministratorAccess means
+        "everything this account may do", and the SCP is precisely what defines
+        that set — so no identity policy inside the account can raise it.
+    - id: deny
+      label: "Any explicit deny anywhere?"
+      x: 30
+      y: 17
+      w: 40
+      h: 11
+      correct: false
+      why: >
+        The scenario rules this out explicitly — there is no deny statement in
+        the account.
+      constraint_flip: >
+        This becomes the answer whenever a deny does exist, and it is worth
+        checking first precisely because it ends evaluation immediately and
+        explains the largest share of surprising denials.
+    - id: resource
+      label: "Resource-based policy allows it?"
+      x: 30
+      y: 49
+      w: 40
+      h: 11
+      correct: false
+      why: >
+        RunInstances has no resource-based policy to consult. This stage does
+        not participate in the decision at all here.
+      constraint_flip: >
+        This stage is decisive for S3, SQS, SNS, KMS and Secrets Manager, where
+        an allow on the resource can permit a request within one account
+        without any identity policy mentioning it.
+    - id: identity
+      label: "Identity-based policy allows it?"
+      x: 30
+      y: 81
+      w: 40
+      h: 11
+      correct: false
+      why: >
+        The identity policy is AdministratorAccess, which allows everything. It
+        is not what is refusing the request.
+      constraint_flip: >
+        This is where the denial lands in the far more common case of a
+        principal that simply has not been granted the action — the implicit
+        deny it started with is never lifted.
+  explanation: >
+    When a principal that should be able to do everything cannot do something,
+    and nothing inside the account explains it, look above the account. That is
+    exactly the property Region-restriction SCPs are bought for.
+  reference:
+    - label: "Service control policies"
+      url: "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html"
+  variants: 0
+
+- id: sec-cross-account-and-04
+  type: scenario
+  module: account-security
+  domain: secure
+  concepts: [resource-policy, identity-policy, policy-evaluation]
+  difficulty: hard
+  stem: >
+    A bucket in account A has a bucket policy allowing s3:GetObject to
+    arn:aws:iam::222222222222:role/reporting. That role, in account B, has an
+    identity policy allowing s3:GetObject only on a different bucket. The role
+    tries to read from the account A bucket. What happens?
+  options:
+    - id: a
+      text: "Denied — cross-account access requires both sides to allow it"
+      correct: true
+      why: >
+        Across an account boundary the request is evaluated in both accounts
+        and both must allow. The resource policy permits it; the caller's own
+        identity policy does not, so the request fails on the calling side.
+    - id: b
+      text: "Allowed — the bucket policy names the role explicitly"
+      correct: false
+      why: >
+        Naming the principal is necessary and not sufficient. It satisfies
+        account A's half of the decision only.
+      constraint_flip: >
+        Within a *single* account this would be correct: a resource policy
+        allowing the action is enough on its own, and the identity policy need
+        not mention it at all.
+    - id: c
+      text: "Allowed — resource-based policies take precedence over identity policies"
+      correct: false
+      why: >
+        There is no precedence between them. They are two of several inputs,
+        and the only effect with precedence is deny.
+      constraint_flip: >
+        Resource policies do have one genuine privilege: they are the only kind
+        that can grant to a principal in another account without that
+        account's cooperation on the same resource — which is why KMS key
+        policies are mandatory rather than optional.
+    - id: d
+      text: "Denied — a bucket policy cannot grant access to a role in another account"
+      correct: false
+      why: >
+        It can, and routinely does. That is one of the main reasons
+        resource-based policies exist.
+      constraint_flip: >
+        This would be true if the resource were something with no
+        resource-based policy at all — an EBS volume, an EC2 instance — where
+        cross-account sharing has to be arranged some other way entirely.
+  explanation: >
+    Same account: either side allowing is enough. Cross-account: both must.
+    This asymmetry is the most common cause of "the bucket policy looks right
+    and it still says access denied" — and the fault is usually on the caller's
+    side, where nobody looked because they were busy editing the bucket.
+  reference:
+    - label: "Cross-account resource access"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic-cross-account.html"
+  variants: 2
+
+- id: sec-arn-bucket-vs-object-05
+  type: mcq
+  module: account-security
+  domain: secure
+  concepts: [identity-policy, least-privilege]
+  difficulty: medium
+  stem: >
+    A policy allows s3:GetObject and s3:ListBucket on
+    "arn:aws:s3:::reports-eu/*" only. Users report they can download a file if
+    they know its exact key, but listing the bucket returns access denied. Why?
+  options:
+    - id: a
+      text: "ListBucket acts on the bucket itself, which is a different ARN from the objects"
+      correct: true
+      why: >
+        arn:aws:s3:::reports-eu is the bucket; arn:aws:s3:::reports-eu/* is the
+        objects inside it. ListBucket needs the first, GetObject needs the
+        second, and the policy only carries one of them.
+    - id: b
+      text: "ListBucket requires the s3:ListAllMyBuckets permission as well"
+      correct: false
+      why: >
+        ListAllMyBuckets enumerates buckets in the account. It is unrelated to
+        listing objects inside one bucket.
+      constraint_flip: >
+        ListAllMyBuckets is exactly what is missing when someone can work with
+        a bucket they know the name of but sees an empty list on the S3 console
+        home page.
+    - id: c
+      text: "Block Public Access is preventing the listing"
+      correct: false
+      why: >
+        Block Public Access governs public and anonymous access. It has no
+        effect on an authenticated principal with an identity policy.
+      constraint_flip: >
+        Block Public Access is the right diagnosis when an *anonymous* request
+        fails, or when a bucket policy granting to a wildcard principal appears
+        to have no effect.
+    - id: d
+      text: "The policy needs a Condition with s3:prefix to permit listing"
+      correct: false
+      why: >
+        s3:prefix narrows which keys may be listed. It cannot grant a
+        permission the Resource element never included.
+      constraint_flip: >
+        s3:prefix is precisely the tool when you want a principal to list only
+        their own folder within a shared bucket — a real and common
+        requirement, once the bucket ARN is actually in the policy.
+  explanation: >
+    In S3 the bucket and its objects are separate resources with separate
+    ARNs. Bucket-level actions — ListBucket, GetBucketLocation — need the
+    bucket ARN; object-level actions need the /* form. Nearly every "I can
+    download but not browse" report is this one line.
+  reference:
+    - label: "Amazon S3 policy resources"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-bucket-user-policy-specifying-principal-intro.html"
+  variants: 2
+
+# ─────────────────────── roles & federation ──────────────────────────
+
+- id: sec-third-party-role-06
+  type: tradeoff
+  module: account-security
+  domain: secure
+  concepts: [iam-role, trust-policy, access-key, policy-condition]
+  difficulty: medium
+  priority: blast-radius
+  stem: >
+    A monitoring vendor needs read access across your account. They offer a
+    template that creates an IAM user and asks you to email them the access
+    keys. Minimising standing exposure is the priority. What do you propose?
+  options:
+    - id: a
+      text: "A cross-account role naming their account, with an sts:ExternalId condition"
+      correct: true
+      why: >
+        No credential is ever transmitted, sessions expire on their own, and
+        the ExternalId closes the confused deputy problem that arises because
+        the vendor assumes roles in many customers' accounts.
+    - id: b
+      text: "The IAM user as requested, with keys rotated every 90 days"
+      correct: false
+      why: >
+        It accepts a credential handover over email and adds a rotation chore
+        that will lapse. The key being 89 days old is not what makes it
+        dangerous.
+      constraint_flip: >
+        A rotated access key is the pragmatic answer for a legacy vendor
+        integration that genuinely cannot call AssumeRole — with a documented
+        expiry date on the exception.
+    - id: c
+      text: "A resource-based policy on each resource they need, naming their account"
+      correct: false
+      why: >
+        It avoids credential handover, and a monitoring vendor needs read
+        access across many services — you would be maintaining a policy per
+        resource indefinitely, and missing new ones.
+      constraint_flip: >
+        A resource policy is the cleaner choice when exactly one resource is
+        being shared — a single bucket of exports — where a whole role would be
+        more machinery than the job needs.
+    - id: d
+      text: "A cross-account role naming their account, without an ExternalId"
+      correct: false
+      why: >
+        Nearly right, and it leaves the confused deputy open: anyone who learns
+        your role ARN can ask the vendor to act against it while pretending to
+        be another customer.
+      constraint_flip: >
+        Omitting ExternalId is fine when the trusted account is one you control
+        — an internal deployment account — because there is no third party to
+        be confused in the first place.
+  explanation: >
+    Third-party access is a settled pattern: cross-account role, ExternalId,
+    least-privilege permissions, and ideally a DateLessThan condition. Any
+    vendor who cannot support it is telling you something about their
+    engineering.
+  reference:
+    - label: "Access for third parties"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_third-party.html"
+  variants: 2
+
+- id: sec-ci-oidc-07
+  type: scenario
+  module: account-security
+  domain: secure
+  concepts: [federation, iam-role, access-key]
+  difficulty: medium
+  stem: >
+    A GitHub Actions pipeline deploys to three AWS accounts using one IAM
+    user's access keys stored as a repository secret. Security wants the
+    long-lived credential removed. What replaces it?
+  options:
+    - id: a
+      text: "An OIDC identity provider trusting GitHub, with a role per account scoped to the repository and branch"
+      correct: true
+      why: >
+        GitHub presents a signed token per job; the trust policy accepts it
+        only from a named repository and ref. There is nothing left in the
+        repository to leak, and access ends when the job does.
+    - id: b
+      text: "IAM Identity Center permission sets assigned to the pipeline"
+      correct: false
+      why: >
+        Identity Center is a workforce product. It expects a human directory
+        behind it and has no way to authenticate a build job.
+      constraint_flip: >
+        Identity Center is exactly right for the *people* who maintain that
+        pipeline and need to inspect the three accounts themselves.
+    - id: c
+      text: "One IAM user per account, with keys rotated automatically by a Lambda function"
+      correct: false
+      why: >
+        This keeps three long-lived credentials in repository secrets and adds
+        rotation machinery to maintain. It manages the symptom.
+      constraint_flip: >
+        Automated key rotation is the right compensating control for a system
+        that genuinely cannot federate — an on-premises appliance with a
+        hardcoded credential field.
+    - id: d
+      text: "Store the access keys in Secrets Manager and have the pipeline fetch them"
+      correct: false
+      why: >
+        The pipeline needs a credential to read Secrets Manager, so this moves
+        the problem rather than removing it.
+      constraint_flip: >
+        Secrets Manager is the right home for a credential that is not an AWS
+        credential — a database password or a third-party API key — fetched by
+        a workload that already has a role.
+  explanation: >
+    OIDC federation for CI removes the credential rather than protecting it.
+    The trust policy condition on sub is what makes it safe: without pinning
+    the repository and ref, any GitHub workflow anywhere could assume the role.
+  reference:
+    - label: "OIDC federation"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html"
+  variants: 2
+
+- id: sec-identity-center-08
+  type: mcq
+  module: account-security
+  domain: secure
+  concepts: [identity-center, federation, organizations]
+  difficulty: easy
+  stem: >
+    An organisation has 40 AWS accounts and 200 employees who need varying
+    access across them. What is the intended mechanism?
+  options:
+    - id: a
+      text: "IAM Identity Center with permission sets assigned to directory groups"
+      correct: true
+      why: >
+        One connection to the corporate directory, reusable permission sets
+        materialised as roles in each account, and one portal. Removing someone
+        from a group removes their access everywhere at once.
+    - id: b
+      text: "An IAM user per employee in each account they need"
+      correct: false
+      why: >
+        That is 8,000 potential identities, each with its own credential and
+        its own offboarding step that will eventually be missed.
+      constraint_flip: >
+        A single IAM user is still defensible as a break-glass identity in one
+        account — with MFA, sealed, and alarmed on use.
+    - id: c
+      text: "A SAML identity provider configured separately in each of the 40 accounts"
+      correct: false
+      why: >
+        It works, and it means 40 configurations to keep consistent and 40
+        places for drift. Identity Center exists because organisations kept
+        building exactly this.
+      constraint_flip: >
+        Per-account SAML is the right answer for a single account, or for an
+        organisation that predates Identity Center and has not yet migrated.
+    - id: d
+      text: "Amazon Cognito user pools federated into each account"
+      correct: false
+      why: >
+        Cognito is for application end users — customers of a product — not for
+        workforce access to AWS accounts.
+      constraint_flip: >
+        Cognito is exactly right when the people signing in are customers of a
+        mobile or web application, and need temporary AWS credentials to reach
+        their own data.
+  explanation: >
+    Workforce access across many accounts is Identity Center. Application end
+    users are Cognito. A workload outside AWS is OIDC federation. Those three
+    cover nearly every "how do they sign in?" question.
+  reference:
+    - label: "What is IAM Identity Center?"
+      url: "https://docs.aws.amazon.com/singlesignon/latest/userguide/what-is.html"
+  variants: 2
+
+- id: sec-root-account-09
+  type: multi
+  module: account-security
+  domain: secure
+  concepts: [mfa, access-key, least-privilege]
+  difficulty: easy
+  stem: >
+    Select the TWO actions that should be taken on the AWS account root user
+    immediately after an account is created.
+  options:
+    - id: a
+      text: "Enable multi-factor authentication on it"
+      correct: true
+      why: >
+        The root user can do things no IAM policy can restrict, including
+        closing the account. MFA is the only meaningful protection on it.
+    - id: b
+      text: "Delete any access keys it has"
+      correct: true
+      why: >
+        Root access keys grant unrestricted programmatic access with no way to
+        limit them. There is no legitimate use for them.
+    - id: c
+      text: "Attach an explicit deny policy limiting what root can do"
+      correct: false
+      why: >
+        The root user is not subject to IAM policies. Attaching one has no
+        effect.
+      constraint_flip: >
+        An SCP *can* restrict the root user of a member account — one of the
+        few controls that reaches it, and a reason member accounts belong in an
+        organisation.
+    - id: d
+      text: "Rename the root user to something non-obvious"
+      correct: false
+      why: >
+        There is no root user name to change. It is identified by the account's
+        email address.
+      constraint_flip: >
+        The root email address does matter and should be a monitored
+        distribution list rather than an individual's mailbox — so recovery
+        does not depend on one person still working there.
+    - id: e
+      text: "Use it to create the first IAM administrator, then continue using it for setup"
+      correct: false
+      why: >
+        Creating the first administrator is correct; continuing to use root
+        afterwards is exactly what to avoid.
+      constraint_flip: >
+        Root is genuinely required for a short list of tasks — closing the
+        account, changing the support plan, some billing settings — and those
+        are the only times it should be signed into.
+  explanation: >
+    Root is a break-glass identity. MFA on, keys removed, email pointed at a
+    monitored list, and an alarm on any use of it.
+  reference:
+    - label: "Root user best practices"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html"
+  variants: 2
+
+# ────────────── organizations, SCPs & boundaries ─────────────────────
+
+- id: sec-scp-never-grants-10
+  type: mcq
+  module: account-security
+  domain: secure
+  concepts: [scp, organizations, policy-evaluation]
+  difficulty: medium
+  stem: >
+    An SCP attached to an OU allows s3:* and ec2:*. A role in an account in
+    that OU has no identity policy attached. What can that role do?
+  options:
+    - id: a
+      text: "Nothing — an SCP sets a ceiling and never grants a permission"
+      correct: true
+      why: >
+        Permitted equals SCP-allows AND identity-policy-allows. With no
+        identity policy, the second half fails and the implicit deny stands.
+    - id: b
+      text: "Everything in S3 and EC2, because the SCP allows it"
+      correct: false
+      why: >
+        This reads the SCP as a grant. It is a filter over what the account's
+        own policies are permitted to authorise.
+      constraint_flip: >
+        Reading a policy as a grant is correct for an *identity* policy —
+        attach that same document to the role and the role really can do
+        everything in S3 and EC2.
+    - id: c
+      text: "Everything except S3 and EC2, since the SCP restricts those"
+      correct: false
+      why: >
+        This inverts the meaning twice over. An allow in an SCP permits, it
+        does not forbid, and the role still has no grant of its own.
+      constraint_flip: >
+        An SCP written with Deny — or with NotAction — genuinely does work by
+        exclusion, which is how Region restrictions are normally expressed.
+    - id: d
+      text: "Only read actions, because SCPs default to read-only"
+      correct: false
+      why: >
+        SCPs have no such default. They contain exactly what is written in them.
+      constraint_flip: >
+        The default that does exist is the FullAWSAccess SCP attached to the
+        root when an organisation is created — which allows everything, so that
+        enabling SCPs does not immediately break every account.
+  explanation: >
+    An SCP is a ceiling in both directions of surprise: it cannot grant, and it
+    cannot be exceeded from inside the account. Both halves catch people.
+  reference:
+    - label: "Service control policies"
+      url: "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html"
+  variants: 3
+
+- id: sec-region-scp-11
+  type: scenario
+  module: account-security
+  domain: secure
+  concepts: [scp, organizations, policy-condition]
+  difficulty: hard
+  stem: >
+    An SCP denies all actions when aws:RequestedRegion is not eu-west-1 or
+    eu-central-1, with no exceptions. Shortly after it is applied, teams
+    report they can no longer create IAM roles or manage Route 53 records.
+    What went wrong?
+  options:
+    - id: a
+      text: "Global services are called through a Region endpoint and must be exempted with NotAction"
+      correct: true
+      why: >
+        IAM, Route 53, CloudFront, Organizations and STS are global but their
+        API calls carry a Region — usually us-east-1. A blanket Region denial
+        catches them.
+    - id: b
+      text: "SCPs cannot be applied to IAM actions at all"
+      correct: false
+      why: >
+        SCPs apply to IAM actions like any other. That is precisely why this
+        SCP broke them.
+      constraint_flip: >
+        There is a real exemption of this shape: SCPs do not apply to the
+        management account, so a guardrail tested only there will appear to
+        work and will not have been tested.
+    - id: c
+      text: "The SCP needs to be attached to the root rather than to an OU"
+      correct: false
+      why: >
+        Attachment point changes which accounts are affected, not which actions
+        are caught.
+      constraint_flip: >
+        Attachment point is the thing to change when the guardrail is correct
+        but too broad — moving it from the root down to a single OU is how you
+        scope a restriction to production only.
+    - id: d
+      text: "aws:RequestedRegion is not supported in SCPs, only in identity policies"
+      correct: false
+      why: >
+        aws:RequestedRegion is a global condition key and works in SCPs. Its
+        working is why the outage happened.
+      constraint_flip: >
+        Some condition keys genuinely are service-specific — ec2:InstanceType
+        only has meaning for EC2 calls — and using one of those in a broad SCP
+        silently matches nothing.
+  explanation: >
+    A Region-restriction SCP needs a NotAction list covering the global
+    services: iam, organizations, route53, cloudfront, support, sts and a few
+    more. Omitting it is the classic first-week Organizations outage.
+  reference:
+    - label: "Example SCPs"
+      url: "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_examples.html"
+  variants: 2
+
+- id: sec-boundary-delegation-12
+  type: tradeoff
+  module: account-security
+  domain: secure
+  concepts: [permission-boundary, iam-role, least-privilege]
+  difficulty: hard
+  priority: blast-radius
+  stem: >
+    Developers need to create IAM roles for their own Lambda functions without
+    filing a ticket. They must not be able to grant themselves more than a
+    fixed set of permissions. Limiting blast radius is the priority.
+  options:
+    - id: a
+      text: "Allow role creation only when a specific permissions boundary is attached, and deny removing it"
+      correct: true
+      why: >
+        The condition on iam:PermissionsBoundary forces every new role under
+        the ceiling, and the explicit deny on DeleteRolePermissionsBoundary
+        stops the obvious workaround of creating a compliant role and stripping
+        the boundary afterwards.
+    - id: b
+      text: "Grant iam:CreateRole and iam:AttachRolePolicy scoped to a role path"
+      correct: false
+      why: >
+        A path constrains the role's name, not its permissions. A developer can
+        create /app/anything and attach AdministratorAccess to it.
+      constraint_flip: >
+        A path constraint is a necessary *part* of the answer — it is what stops
+        them modifying roles outside their area — it is simply not sufficient on
+        its own.
+    - id: c
+      text: "Apply an SCP to the account limiting what any principal can do"
+      correct: false
+      why: >
+        An SCP caps the whole account including your platform team, and it
+        cannot express "roles this developer creates" as distinct from "roles
+        anyone creates".
+      constraint_flip: >
+        An SCP is exactly right for the outer guardrail underneath this —
+        denying Regions or requiring encryption for everyone, developer or not.
+    - id: d
+      text: "Require every role to be created through a reviewed pipeline instead"
+      correct: false
+      why: >
+        Safe and it reintroduces the ticket the requirement was trying to
+        remove. It also just relocates the question: the pipeline role now needs
+        the same constraint.
+      constraint_flip: >
+        A reviewed pipeline is the right answer when the roles being created are
+        themselves privileged — production deployment roles — where a human
+        approval is worth the friction.
+  explanation: >
+    Permissions boundaries exist for exactly this: delegating IAM without
+    delegating escalation. Both halves are required — the condition forcing the
+    boundary on, and the deny stopping it coming off.
+  reference:
+    - label: "Permissions boundaries"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html"
+  variants: 2
+
+- id: sec-passrole-13
+  type: scenario
+  module: account-security
+  domain: secure
+  concepts: [least-privilege, iam-role, policy-condition]
+  difficulty: hard
+  stem: >
+    A team requests iam:PassRole on Resource "*" so they can attach execution
+    roles to the Lambda functions they deploy. They have no other IAM
+    permissions. What is the risk, and what do you grant instead?
+  options:
+    - id: a
+      text: "They could attach any existing privileged role to a function they control — scope it to a role path and add iam:PassedToService"
+      correct: true
+      why: >
+        PassRole on * lets them attach a highly privileged existing role to code
+        they write, and then run as it. That is full escalation with no
+        iam:Create call at all. Scoping the resource to a path they cannot write
+        to, plus a PassedToService condition, closes it.
+    - id: b
+      text: "There is no risk — PassRole grants nothing without iam:CreateRole"
+      correct: false
+      why: >
+        PassRole is dangerous precisely because it uses roles that already
+        exist. Creating one is not required.
+      constraint_flip: >
+        The reasoning would hold if the account contained no roles more
+        privileged than the team already is — which is true in a single-purpose
+        sandbox and almost never true anywhere else.
+    - id: c
+      text: "The risk is real, so deny PassRole entirely and have the platform team attach roles"
+      correct: false
+      why: >
+        It is safe and it reinstates the bottleneck. There is a scoped grant
+        that is both safe and self-service.
+      constraint_flip: >
+        Central attachment is the right call for production deployment roles,
+        where the roles being passed are themselves highly privileged and a
+        human check is worth the delay.
+    - id: d
+      text: "Grant it, but add a condition requiring MFA on the PassRole call"
+      correct: false
+      why: >
+        MFA proves who is making the call. It does nothing about which role they
+        are allowed to pass, which is the actual exposure.
+      constraint_flip: >
+        An MFA condition is the right control when the concern is credential
+        theft rather than over-broad authorisation — gating destructive actions
+        like DeleteBucket or TerminateInstances.
+  explanation: >
+    iam:PassRole on * is one of the most common quiet escalation paths in AWS.
+    Scope the Resource to a path you control and add
+    iam:PassedToService so the role can only be handed to the service you
+    intended.
+  reference:
+    - label: "Granting PassRole"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html"
+  variants: 2
+
+- id: sec-account-boundary-14
+  type: mcq
+  module: account-security
+  domain: secure
+  concepts: [organizations, least-privilege]
+  difficulty: medium
+  stem: >
+    Which is the strongest isolation boundary available in AWS?
+  options:
+    - id: a
+      text: "The account"
+      correct: true
+      why: >
+        Permissions, quotas, billing and blast radius all stop at the account
+        edge, and cross-account access has to be arranged deliberately by both
+        sides. Nothing else in AWS isolates on all four axes at once.
+    - id: b
+      text: "The VPC"
+      correct: false
+      why: >
+        A VPC isolates the network and nothing else. Two VPCs in one account
+        share IAM, quotas and a single compromised administrator.
+      constraint_flip: >
+        The VPC is the right boundary when the requirement is specifically
+        network reachability — keeping two workloads that share an account
+        from routing to each other.
+    - id: c
+      text: "The IAM permissions boundary"
+      correct: false
+      why: >
+        A boundary caps one principal. It does not separate quotas, billing or
+        the blast radius of anything else in the account.
+      constraint_flip: >
+        A permissions boundary is the strongest control available when you
+        cannot split accounts — delegating role creation inside a shared
+        account is exactly its job.
+    - id: d
+      text: "The Region"
+      correct: false
+      why: >
+        Regions isolate infrastructure failures and data residency. They do not
+        isolate identity: one IAM principal reaches every Region in the account.
+      constraint_flip: >
+        The Region is the right boundary for data residency and for surviving a
+        Region-wide outage — different requirements with a different answer.
+  explanation: >
+    "Use an account as the unit of isolation" is why Organizations exists and
+    why account-per-workload-per-environment is the standard structure at scale.
+  reference:
+    - label: "Organizing your AWS environment"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/organizing-your-aws-environment/organizing-your-aws-environment.html"
+  variants: 2
+
+- id: sec-condition-narrowing-15
+  type: tradeoff
+  module: account-security
+  domain: secure
+  concepts: [policy-condition, least-privilege, identity-policy]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    Forty teams each need full access to only their own resources, tagged with
+    their team name. New teams appear every month. Keeping ongoing
+    administrative effort low is the priority.
+  options:
+    - id: a
+      text: "One policy using aws:PrincipalTag matched against aws:ResourceTag"
+      correct: true
+      why: >
+        A single policy expresses "you may act on resources tagged with your own
+        team", and it never needs editing when a team is added — the new team
+        is a tag on a principal, not a policy change.
+    - id: b
+      text: "One policy per team, listing that team's resource ARNs"
+      correct: false
+      why: >
+        Forty policies to write and a new one every month, each going stale as
+        resources are created and destroyed.
+      constraint_flip: >
+        Explicit ARN lists are the right approach for a small, stable set of
+        highly sensitive resources — three production buckets you want named
+        individually so nobody can widen the grant by adding a tag.
+    - id: c
+      text: "An account per team, each with an administrator policy"
+      correct: false
+      why: >
+        Strong isolation, and it is a much larger structural change than the
+        requirement asks for, with cross-account access to arrange for anything
+        shared.
+      constraint_flip: >
+        Account-per-team becomes correct when the teams must not see each
+        other's resources at all, or when quota contention and cost attribution
+        are real problems rather than theoretical ones.
+    - id: d
+      text: "A permissions boundary per team capping them to their own tags"
+      correct: false
+      why: >
+        Boundaries cap rather than grant, so this still needs an identity policy
+        underneath it — and now there are two documents per team instead of one.
+      constraint_flip: >
+        A boundary becomes the right addition on top of this when teams are
+        allowed to create their own roles, where the cap has to survive whatever
+        they attach.
+  explanation: >
+    Attribute-based access control is how large organisations avoid a policy per
+    team. Write the rule once as a relationship between principal tags and
+    resource tags, then govern the tags.
+  reference:
+    - label: "ABAC for AWS"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/introduction_attribute-based-access-control.html"
+  variants: 2
+
+- id: sec-access-analyzer-16
+  type: mcq
+  module: account-security
+  domain: secure
+  concepts: [least-privilege, resource-policy]
+  difficulty: medium
+  stem: >
+    You inherit an account with hundreds of resources and no documentation.
+    What is the fastest way to find out what is reachable from outside the
+    account?
+  options:
+    - id: a
+      text: "IAM Access Analyzer external access findings"
+      correct: true
+      why: >
+        It analyses every resource policy in the account and reports what is
+        reachable by a principal outside the account or organisation — buckets,
+        roles, keys, queues, functions — without you knowing what to look for.
+    - id: b
+      text: "Read the CloudTrail log for external principals"
+      correct: false
+      why: >
+        CloudTrail shows access that has already happened. It cannot show a
+        standing grant nobody has used yet, which is the more dangerous case.
+      constraint_flip: >
+        CloudTrail is the right tool for the opposite question — which granted
+        permissions are actually being used, so unused ones can be removed.
+    - id: c
+      text: "Run a script listing every bucket policy and read them"
+      correct: false
+      why: >
+        Bucket policies are one resource type among many, and reading policies
+        by hand misses the interactions between them.
+      constraint_flip: >
+        A targeted script is reasonable when you already know the resource type
+        and want a specific attribute across hundreds of them — encryption
+        settings across every bucket, for instance.
+    - id: d
+      text: "Check the AWS Trusted Advisor security checks"
+      correct: false
+      why: >
+        Trusted Advisor covers a fixed checklist of common issues. It is not an
+        exhaustive analysis of resource policies.
+      constraint_flip: >
+        Trusted Advisor is genuinely useful as a first sweep for well-known
+        misconfigurations — open security groups, missing MFA on root — which
+        is a different and complementary question.
+  explanation: >
+    Access Analyzer answers a question that is otherwise very hard: not "what
+    happened" but "what could happen". Running it is usually the highest-value
+    ten minutes in an unfamiliar account.
+  reference:
+    - label: "IAM Access Analyzer"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/what-is-access-analyzer.html"
+  variants: 2
+
+- id: sec-mfa-condition-17
+  type: fill
+  module: account-security
+  domain: secure
+  concepts: [mfa, policy-condition]
+  difficulty: hard
+  stem: >
+    Which condition operator should be used with aws:MultiFactorAuthPresent in
+    a Deny statement, so that service-to-service calls carrying no MFA context
+    are not accidentally denied?
+  unit: operator
+  constraint_flip: >
+    In an Allow statement the answer flips: plain Bool is correct there,
+    because a missing key should cause the allow to *not* match. BoolIfExists
+    in an Allow would grant access to any request lacking the key entirely —
+    which is the opposite of what you wanted.
+  answer:
+    accept: ["BoolIfExists", "Bool If Exists"]
+    placeholder: "a condition operator"
+    nearMisses:
+      - value: "Bool"
+        why: >
+          Plain Bool treats a missing key as not matching in an Allow, but in a
+          Deny it means requests with no MFA context at all — many
+          service-to-service calls — evaluate as false and get denied.
+        constraint_flip: >
+          Bool is exactly right in an Allow statement, where you want the
+          statement to simply not apply when the key is absent.
+      - value: "Null"
+        why: >
+          Null tests whether a key is present at all, not what its value is. It
+          is a different check.
+        constraint_flip: >
+          Null is the right operator when the requirement genuinely is "this key
+          must be supplied" — for instance requiring a specific tag on creation.
+  explanation: >
+    BoolIfExists. The ...IfExists suffix means "apply this test only when the
+    key is present". In a Deny that is what stops you locking out every
+    service-linked call that never carries MFA context.
+  reference:
+    - label: "Condition operators"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html"
+  variants: 2
+
+- id: sec-least-privilege-order-18
+  type: ordering
+  module: account-security
+  domain: secure
+  concepts: [least-privilege, identity-policy]
+  difficulty: medium
+  stem: >
+    Arrange the steps of arriving at a least-privilege policy from evidence,
+    in the order you would carry them out.
+  constraint_flip: >
+    This order assumes you can run the workload safely while it is
+    over-permissioned. If the workload handles regulated data from day one,
+    the order inverts: start from a deny-by-default policy, add permissions as
+    each call fails in a test account, and accept the slower path — because
+    there the risk of a broad grant outweighs the cost of the guesswork.
+  steps:
+    - id: broad
+      text: "Start permissive in a non-production account, bounded by an SCP"
+      why: >
+        The SCP contains the blast radius while the application is deliberately
+        over-permissioned, so the evidence can be gathered safely.
+    - id: run
+      text: "Run a realistic period, including the monthly job and a deployment"
+      why: >
+        Evidence is only as good as its coverage. A policy narrowed on a
+        Tuesday's traffic breaks on the first month-end.
+    - id: generate
+      text: "Generate a policy from the CloudTrail history"
+      why: >
+        Access Analyzer turns observed calls into a starting policy — far more
+        accurate than anyone's memory of what the application does.
+    - id: narrow
+      text: "Narrow the resources and add conditions"
+      why: >
+        The generated policy is scoped to actions. Turning Resource "*" into
+        specific ARNs, and adding conditions, is the part a human still does.
+    - id: recheck
+      text: "Re-check quarterly with last-accessed data"
+      why: >
+        Applications change. Last-accessed data shows which granted services
+        have never been touched, which is where the next narrowing comes from.
+  explanation: >
+    Least privilege is a loop, not a document. Teams that treat it as a one-off
+    produce a policy nobody dares touch, which gets a wildcard added during an
+    incident and is never narrowed again.
+  reference:
+    - label: "Policy generation from CloudTrail"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_generate-policy.html"
+  variants: 0

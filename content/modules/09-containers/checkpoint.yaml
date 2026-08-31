@@ -1,0 +1,16 @@
+module: containers
+title: "Containers & Microservices — checkpoint"
+passScore: 70
+items:
+  - cont-platform-choice-01
+  - cont-latest-tag-02
+  - cont-secrets-field-03
+  - cont-start-period-04
+  - cont-essential-sidecar-05
+  - cont-discovery-06
+  - cont-fanout-trace-07
+  - cont-distributed-monolith-08
+  - cont-awsvpc-09
+  - cont-deployment-safety-10
+  - cont-timeout-budget-13
+  - cont-fanout-fill-18

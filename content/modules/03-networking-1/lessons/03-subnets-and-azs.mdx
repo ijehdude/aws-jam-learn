@@ -1,0 +1,89 @@
+---
+slug: subnets-and-azs
+title: Subnets and Availability Zones
+summary: Why a subnet is an availability decision before it is a networking one, how to lay out tiers across zones, and what actually makes a subnet public.
+estimatedMinutes: 12
+concepts: [subnet, availability-zone, public-subnet, private-subnet, reserved-addresses]
+---
+
+A subnet does two jobs at once. It carves address space, and it pins resources to **one Availability Zone**. The second job is the one that decides whether your architecture survives a bad afternoon.
+
+<Diagram id="subnet-az-layout" />
+
+## The layout that works
+
+Rows are tiers. Columns are zones. Every cell is one subnet.
+
+Two or three zones, three tiers, one `/24` per cell. Nine subnets from a single `/16`, no overlaps, and enough spare space in the `/16` to add another two tiers later without touching what exists.
+
+Lose a zone and every tier still has survivors. That is the whole point of the grid.
+
+<Callout type="exam">
+"Highly available" in AWS almost always means **at least two Availability Zones**. If a question describes a design with everything in one AZ, the availability answer is already wrong regardless of what else it says.
+</Callout>
+
+## What makes a subnet public
+
+Not a name. Not a tag. Not a setting called "public".
+
+A subnet is public **if and only if its route table has a route for `0.0.0.0/0` pointing at an internet gateway**. That is the entire definition.
+
+Two consequences people miss:
+
+- A subnet named `public-subnet-a` with no internet gateway route is a private subnet with a misleading name.
+- Two subnets sharing one route table are both public or both private. There is no in-between.
+
+<Compare
+  columns={['Public subnet', 'Private subnet']}
+  rows={[
+    { label: 'Default route', values: ['0.0.0.0/0 → internet gateway', '0.0.0.0/0 → NAT gateway, or none at all'] },
+    { label: 'Reachable from the internet', values: ['Yes, if the resource has a public IP and the filters allow it', 'No'] },
+    { label: 'Can reach the internet', values: ['Yes', 'Only through a NAT gateway'] },
+    { label: 'Typical residents', values: ['Load balancer nodes, NAT gateways, bastions', 'Application servers, databases, caches'] },
+    { label: 'Public IP needed', values: ['Yes — an instance without one cannot use the IGW', 'No'] },
+  ]}
+  chooseWhen={[
+    'Something must accept connections initiated from the internet, or must perform NAT for others.',
+    'Everything else. This is the default, and a resource should have to argue its way out of it.',
+  ]}
+/>
+
+<Callout type="security">
+A public subnet is not the same as a public resource. An instance in a public subnet with no public IP and a closed security group is unreachable. The subnet grants the *possibility* of exposure; the IP and the filters decide whether it happens.
+</Callout>
+
+## Sizing the cells
+
+Give each cell a prefix that leaves room for the tier's peak, not its average. Remember the five reserved addresses.
+
+<Snippet
+  lang="bash"
+  filename="subnet-plan.txt"
+  code={`VPC            10.0.0.0/16      65,536 addresses
+
+public   az-a  10.0.0.0/24         251 usable   ALB nodes + NAT
+public   az-b  10.0.1.0/24         251 usable   ALB nodes + NAT
+app      az-a  10.0.10.0/24        251 usable   ASG, peaks at 2x
+app      az-b  10.0.11.0/24        251 usable
+data     az-a  10.0.20.0/24        251 usable   RDS + read replica
+data     az-b  10.0.21.0/24        251 usable
+
+reserved       10.0.30.0 - 10.0.255.255        room for two more tiers`}
+/>
+
+Leaving gaps between tiers — jumping from `.2` to `.10` to `.20` — costs nothing and means a new tier slots in without renumbering.
+
+<Decision
+  question="An architect proposes six subnets: three tiers, all in eu-west-1a, each a /22 for growth. What is the first thing to fix?"
+  options={[
+    { id: 'a', text: 'The prefix size — /22 is wasteful for three tiers' },
+    { id: 'b', text: 'The zone placement — everything is in one AZ' },
+    { id: 'c', text: 'The tier count — three tiers is too many for six subnets' },
+  ]}
+  answer="b"
+  reveal="Address waste inside a VPC costs nothing, so (a) is not a real problem. (c) is a misread — three tiers across two zones would be six subnets, which is exactly the right shape; the tiers are fine. (b) is the one that matters: a single-AZ design has no answer to a zone failure, and no amount of subnet tuning fixes it. Split the six subnets across two zones and the design is sound."
+/>
+
+## The decision this enables
+
+When you are handed a subnet plan, you can now check it in two passes: **does every tier appear in at least two zones**, and **does each subnet's route table match the exposure the tier is supposed to have.** Those two questions catch most real-world VPC mistakes.

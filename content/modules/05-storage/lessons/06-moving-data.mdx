@@ -1,0 +1,85 @@
+---
+slug: moving-data
+title: Moving data in
+summary: Working out whether a transfer should go over the network or in a truck, and which service does which job.
+estimatedMinutes: 11
+concepts: [datasync, snow-family, s3-storage-class, durability]
+---
+
+Migration questions look like service comparisons and are really arithmetic. Work out how long the network would take, compare it with a courier, and the answer usually chooses itself.
+
+## Do the sum first
+
+<Snippet
+  lang="text"
+  filename="transfer-time.txt"
+  code={`hours = (terabytes × 8,000) / (usable Mbps × 3.6)
+
+  10 TB over a 1 Gbps link at 80% usable:  (10 × 8000) / (800 × 3.6) ≈ 28 hours
+ 100 TB over the same link:                                          ≈ 11.6 days
+ 500 TB over the same link:                                          ≈ 58 days
+ 100 TB over a 10 Gbps link at 80%:                                  ≈ 28 hours
+
+Rule of thumb: past about a week of continuous transfer, price a Snowball.
+And remember the link is not idle — you are sharing it with production.`}
+/>
+
+That last line is where estimates go wrong. A 1 Gbps link is not 1 Gbps for your migration; it is whatever production is not using, and saturating it is its own outage.
+
+## The services
+
+<Compare
+  columns={['DataSync', 'Snowball Edge', 'Storage Gateway', 'Transfer Family']}
+  rows={[
+    { label: 'What it is', values: ['Managed online transfer agent', 'A physical device shipped to you', 'On-prem appliance presenting AWS storage', 'Managed SFTP/FTPS endpoint onto S3'] },
+    { label: 'Direction', values: ['Both ways, and AWS-to-AWS', 'Both ways', 'Ongoing hybrid access', 'Inbound from partners'] },
+    { label: 'Scale', values: ['Up to tens of TB comfortably', '~80 TB per Snowball, more with Snowmobile-class', 'Ongoing, not bulk', 'Ongoing, not bulk'] },
+    { label: 'Also does', values: ['Verification, scheduling, incremental sync', 'Compute at the edge while collecting', 'Local caching, tape replacement', 'Existing SFTP clients keep working'] },
+    { label: 'Reach for it when', values: ['The network can carry it in reasonable time', 'The network cannot, or there is no network', 'On-prem systems need continuous AWS storage', 'Third parties send you files by SFTP'] },
+  ]}
+  chooseWhen={[
+    'The arithmetic says days rather than weeks, and the link has headroom.',
+    'The arithmetic says weeks, or the site has poor connectivity.',
+    'The requirement is ongoing hybrid access rather than a one-off migration.',
+    'Partners upload to you and cannot change their client.',
+  ]}
+/>
+
+<Callout type="exam">
+"Limited bandwidth", "remote location", "must complete within a week", "petabytes" all point at the Snow Family. "Ongoing synchronisation", "incremental", "scheduled transfers" point at DataSync. "Existing SFTP workflow" points at Transfer Family. "On-premises servers need to write to AWS storage continuously" points at Storage Gateway.
+</Callout>
+
+## Storage Gateway's three modes
+
+Worth separating, because the exam does:
+
+- **File Gateway** — presents S3 as an NFS or SMB share. Files written locally become objects.
+- **Volume Gateway** — presents iSCSI block volumes backed by S3, either cached (hot data local) or stored (all data local, backed up to AWS).
+- **Tape Gateway** — presents a virtual tape library, so existing backup software writes to "tape" that is really S3 and Glacier. This is the one that replaces a physical tape estate without changing the backup product.
+
+## Landing the data well
+
+Where data lands matters as much as how it arrives:
+
+- **S3 Transfer Acceleration** routes uploads through the nearest edge location and over the AWS backbone. Worth it for genuinely long-distance uploads, and pointless for a transfer originating near the Region.
+- **Multipart upload** is required above 5 GB and worth using well above 100 MB — it parallelises and makes a failure retry one part instead of everything.
+- **Landing class.** Data arriving into Standard and immediately transitioning costs a transition request per object. If you know it is archival, write it directly to the right class.
+
+<Callout type="cost">
+Data transfer *into* AWS is free. Transfer out is not, and it is the line that surprises people during a migration *away* — a fact worth knowing before you architect something that reads from S3 across the internet continuously.
+</Callout>
+
+<Decision
+  question="A media company must move 300 TB from an on-premises NAS to S3. Their internet link is 500 Mbps and shared with production. The migration must complete within three weeks."
+  options={[
+    { id: 'a', text: 'DataSync over the existing link, throttled to avoid affecting production' },
+    { id: 'b', text: 'Multiple Snowball Edge devices' },
+    { id: 'c', text: 'Direct Connect, then DataSync' },
+  ]}
+  answer="b"
+  reveal="Do the arithmetic before choosing. 300 TB over 500 Mbps at full saturation is roughly 55 days; throttled to protect production, call it 100. (a) misses the deadline by a wide margin. (c) is worse in a different way — a Direct Connect circuit typically takes weeks to provision, so the three-week window is gone before any data moves. (b) is what the Snow Family is for: four devices, filled in parallel, shipped, and the deadline is met with the production link untouched. Use DataSync afterwards for the delta that accumulated while the devices were in transit."
+/>
+
+## The decision this enables
+
+Migration questions stop being about service names. Do the arithmetic, compare with a courier, and check whether the requirement is a one-off move or ongoing hybrid access — because those are different services entirely.

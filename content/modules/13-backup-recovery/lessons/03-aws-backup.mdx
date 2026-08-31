@@ -1,0 +1,122 @@
+---
+slug: aws-backup
+title: AWS Backup and immutability
+summary: One policy across many services, and what makes a backup survive a compromised administrator.
+estimatedMinutes: 12
+concepts: [aws-backup, backup-vault-lock, cross-region-backup, s3-versioning]
+---
+
+Every service has its own backup mechanism: RDS snapshots, EBS snapshots, EFS backups, DynamoDB point-in-time recovery. Managing them separately produces gaps nobody notices until a restore.
+
+AWS Backup puts one policy over all of them.
+
+## The pieces
+
+A **backup plan** defines when backups are taken, how long they are kept, and where they are copied. A **selection** assigns resources to a plan, usually by tag. A **vault** holds the recovery points.
+
+Tag-based selection is the important part: `Backup: daily-35d` on a resource enrols it automatically. A new database created next month is protected without anyone remembering, which is the failure mode manual backup configuration always eventually has.
+
+<Snippet
+  lang="yaml"
+  filename="backup-plan.yaml"
+  code={`BackupPlan:
+  Type: AWS::Backup::BackupPlan
+  Properties:
+    BackupPlan:
+      BackupPlanName: production
+      BackupPlanRule:
+        - RuleName: daily
+          TargetBackupVault: !Ref ProductionVault
+          ScheduleExpression: 'cron(0 3 ? * * *)'
+          StartWindowMinutes: 60
+          CompletionWindowMinutes: 180
+          Lifecycle:
+            DeleteAfterDays: 35
+          # A copy in another Region is what makes this disaster recovery
+          # rather than only accident recovery.
+          CopyActions:
+            - DestinationBackupVaultArn: !GetAtt DrVault.Arn
+              Lifecycle:
+                MoveToColdStorageAfterDays: 30
+                DeleteAfterDays: 365
+
+        - RuleName: monthly-retention
+          TargetBackupVault: !Ref ProductionVault
+          ScheduleExpression: 'cron(0 4 1 * ? *)'
+          Lifecycle:
+            MoveToColdStorageAfterDays: 90
+            DeleteAfterDays: 2555      # seven years
+
+# Tag-based selection: a resource created next month is protected
+# without anyone remembering to add it.
+BackupSelection:
+  Type: AWS::Backup::BackupSelection
+  Properties:
+    BackupPlanId: !Ref BackupPlan
+    BackupSelection:
+      SelectionName: tagged-production
+      IamRoleArn: !GetAtt BackupRole.Arn
+      ListOfTags:
+        - ConditionType: STRINGEQUALS
+          ConditionKey: Backup
+          ConditionValue: production`}
+/>
+
+<Callout type="cost">
+Cold storage is dramatically cheaper and carries a minimum retention of 90 days. Moving a backup to cold storage after 30 days and deleting it at 60 costs *more* than keeping it warm, because the minimum is billed regardless. Check the arithmetic before adding a lifecycle rule.
+</Callout>
+
+## Backups a compromised administrator cannot delete
+
+The threat model most backup designs miss is not hardware failure. It is ransomware, or a compromised credential with administrative rights, deliberately deleting the backups before encrypting the data.
+
+**Vault Lock** in compliance mode makes recovery points immutable for their retention period. Not even the account root user can delete them or shorten the retention, and the lock cannot be removed once the grace period expires.
+
+<Compare
+  columns={['Control', 'Protects against', 'Can be undone by']}
+  rows={[
+    { label: 'Backup plan retention', values: ['Forgetting to keep backups', 'Anyone who can edit the plan'] },
+    { label: 'Vault access policy', values: ['Casual deletion', 'An account administrator'] },
+    { label: 'SCP denying backup deletion', values: ['An account administrator', 'An organisation administrator'] },
+    { label: 'Vault Lock (governance)', values: ['Accidental deletion', 'A principal with the bypass permission'] },
+    { label: 'Vault Lock (compliance)', values: ['Everyone, including root', 'Nobody, until retention expires'] },
+  ]}
+  chooseWhen={[
+    'The baseline, and not a security control.',
+    'A reasonable additional layer within an account.',
+    'A guardrail that must survive a compromised account administrator.',
+    'Protection against mistakes, where you still want an escape hatch.',
+    'A regulator requires immutability, or ransomware is the threat you are designing against.',
+  ]}
+/>
+
+<Callout type="security">
+Compliance mode is irreversible after the grace period. That is the point, and it means the retention period must be right before you commit — you cannot shorten it later, and you will pay to store everything for the full term.
+</Callout>
+
+## Cross-account is the stronger version
+
+A copy into a **separate account** whose credentials the production account does not hold is stronger than any policy inside one account. A compromise of production cannot reach the backups, because there is no path from one to the other.
+
+Combined with Vault Lock, that is the design regulated organisations end up at: backups in a locked vault in an account nobody logs into.
+
+## Cross-Region is what makes it disaster recovery
+
+Backups in the same Region protect against deletion and corruption. They do not protect against the Region being unavailable — which is the scenario the board asked about in the module frame.
+
+A copy action into a second Region is one block of configuration and is the difference between accident recovery and disaster recovery.
+
+<Decision
+  question="A ransomware simulation assumes an attacker gains administrator credentials in the production account. Which backup control survives?"
+  options={[
+    { id: 'a', text: 'Vault Lock in compliance mode, or backups copied to a separate account' },
+    { id: 'b', text: 'A vault access policy denying delete actions' },
+    { id: 'c', text: 'Backup plan retention set to 35 days' },
+  ]}
+  answer="a"
+  reveal="(c) is a schedule, not a control — an administrator edits the plan and deletes the vault. (b) is better and an account administrator can amend the vault policy, which is precisely what the scenario grants them. (a) is what survives: compliance-mode Vault Lock cannot be bypassed by anyone including root until retention expires, and a copy in an account whose credentials production does not hold is unreachable from the compromise. Regulated organisations typically use both."
+/>
+
+## The decision this enables
+
+You can design a backup policy against the threat that actually destroys companies — deliberate deletion — rather than only against hardware failure, and you know that retention in a plan is not a control.

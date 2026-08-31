@@ -1,0 +1,104 @@
+---
+slug: security-groups-and-nacls
+title: Security groups and network ACLs
+summary: Stateful versus stateless, allow-only versus allow-and-deny, instance versus subnet — and the referencing trick that makes tier isolation actually maintainable.
+estimatedMinutes: 15
+concepts: [security-group, nacl, ephemeral-ports, sg-referencing]
+---
+
+Two filters, two layers, two very different tools. Most VPC security incidents come from reaching for the wrong one, so it is worth being precise about where each sits on the path.
+
+<Diagram id="nacl-vs-sg-placement" />
+
+## The four differences that matter
+
+<Compare
+  columns={['Security group', 'Network ACL']}
+  rows={[
+    { label: 'Attached to', values: ['An elastic network interface', 'A subnet'] },
+    { label: 'State', values: ['Stateful — replies are automatic', 'Stateless — every direction evaluated separately'] },
+    { label: 'Rule verbs', values: ['Allow only', 'Allow and deny'] },
+    { label: 'Evaluation', values: ['All rules considered; any match allows', 'Numbered order, first match wins'] },
+    { label: 'Applies to new instances', values: ['Only if you attach it', 'Automatically — it is the subnet'] },
+    { label: 'Default behaviour', values: ['Deny all inbound, allow all outbound', 'Default NACL allows everything both ways'] },
+  ]}
+  chooseWhen={[
+    'Almost always. This is the default tool for allowing traffic between tiers and from the internet.',
+    'You need an explicit deny, or a subnet-wide blanket that covers instances nobody has launched yet.',
+  ]}
+/>
+
+## Stateless is the one that bites
+
+A security group remembers the connection. Allow inbound `443` and the reply leaves without an outbound rule. That is what "stateful" buys you.
+
+A network ACL remembers nothing. Allow inbound `443` and the reply — which leaves *from* port 443 *to* a high-numbered client port — is evaluated fresh against your outbound rules. If you did not allow outbound `1024-65535`, the reply is dropped.
+
+<Callout type="gotcha">
+The symptom of a missing ephemeral port range is not a connection refusal. It is a **hang**, then a timeout. Requests appear to reach the server, the server logs them as served, and the client sees nothing. If the logs and the client disagree, suspect a stateless filter.
+</Callout>
+
+## Referencing: the part worth stealing
+
+A security group rule's source can be a CIDR — or **another security group's id**.
+
+<Snippet
+  lang="yaml"
+  filename="sg-chain.yaml"
+  code={`AppSecurityGroup:
+  Type: AWS::EC2::SecurityGroup
+  Properties:
+    GroupDescription: App tier
+    VpcId: !Ref Vpc
+    SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 8080
+        ToPort: 8080
+        SourceSecurityGroupId: !Ref AlbSecurityGroup   # not a CIDR
+
+DbSecurityGroup:
+  Type: AWS::EC2::SecurityGroup
+  Properties:
+    GroupDescription: Data tier
+    VpcId: !Ref Vpc
+    SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 5432
+        ToPort: 5432
+        SourceSecurityGroupId: !Ref AppSecurityGroup`}
+/>
+
+What this buys you: the rule says "whatever is in the app tier may reach the database on 5432". Scale the app tier from two instances to two hundred, replace them all, move them to a different subnet — the rule never changes and never has to.
+
+The CIDR version — `10.0.10.0/24` as the source — breaks the moment the app tier gets a second subnet, and quietly authorises anything else that lands in that range.
+
+<Callout type="security">
+Referencing also makes intent auditable. `sg-app → sg-db :5432` reads as a sentence. `10.0.10.0/24 → 10.0.20.0/24 :5432` requires a second document to interpret, and that document will be out of date.
+</Callout>
+
+## When a NACL is genuinely the right answer
+
+Three situations:
+
+1. **You need to block something.** Security groups have no deny verb. To drop a specific abusive range, a NACL is the only VPC-native option.
+2. **The blanket must cover instances that do not exist yet.** A NACL applies to the subnet, so anything launched into it inherits the rule with no attachment step.
+3. **You want a coarse guardrail a team cannot accidentally remove.** Subnet-level rules sit outside the security group a developer edits.
+
+<Callout type="exam">
+Watch for the phrase "including instances launched later" or "across the entire subnet" in a scenario. Those are NACL tells. "Only from the web tier" or "without specifying IP ranges" are security group tells.
+</Callout>
+
+<Decision
+  question="An instance can be reached on port 443 from the internet, but responses never arrive. The security group allows 443 inbound and all traffic outbound. What is the most likely cause?"
+  options={[
+    { id: 'a', text: 'The route table is missing a 0.0.0.0/0 route' },
+    { id: 'b', text: "The subnet's network ACL does not allow outbound ephemeral ports" },
+    { id: 'c', text: 'The security group needs an outbound rule for port 443' },
+  ]}
+  answer="b"
+  reveal="If the route table had no default route, the inbound request could not have arrived either — so (a) contradicts the symptom. (c) misunderstands statefulness: a security group does not need an outbound rule for a reply, and this one allows all outbound regardless. (b) fits exactly: the request passed the NACL inbound rule for 443, but the reply leaves to a high client port, and a stateless NACL evaluates that separately. Allow outbound 1024-65535."
+/>
+
+## The decision this enables
+
+Given a requirement, you can now pick the layer from two words in it. **Scope** — one instance or the whole subnet. **Verb** — permit or block. Instance plus permit is a security group. Subnet plus block is a network ACL. Nearly every real requirement resolves on those two axes.

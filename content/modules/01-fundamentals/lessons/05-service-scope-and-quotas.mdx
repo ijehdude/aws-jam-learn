@@ -1,0 +1,77 @@
+---
+slug: service-scope-and-quotas
+title: Scope and quotas
+summary: Which services are global, Regional and zonal, why that decides what survives an outage, and the limits that quietly cap a design.
+estimatedMinutes: 11
+concepts: [service-scope, service-quota, availability-zone, region]
+---
+
+Two properties of a service tell you most of what you need for a design review: **what scope it has**, which decides what it survives, and **what it is limited to**, which decides whether the design scales at all.
+
+## Scope decides what survives
+
+<Compare
+  columns={['Global', 'Regional', 'Zonal']}
+  rows={[
+    { label: 'Where it lives', values: ['Everywhere; usually managed from us-east-1', 'One Region, spread across its zones by AWS', 'One zone, because you put it there'] },
+    { label: 'Examples', values: ['IAM, Route 53, CloudFront, Organizations', 'S3, DynamoDB, SQS, Lambda, RDS', 'EC2 instance, EBS volume, subnet, NAT gateway'] },
+    { label: 'Zone fails', values: ['Unaffected', 'Unaffected — AWS handles it', 'Gone'] },
+    { label: 'Region fails', values: ['Unaffected', 'Gone', 'Gone'] },
+    { label: 'Who owns availability', values: ['AWS', 'AWS', 'You'] },
+  ]}
+  chooseWhen={[
+    'You need identity or DNS that works regardless of which Region is having a bad day.',
+    'The default and correct choice for almost everything — let AWS spread it.',
+    'You are placing compute or block storage, which means you have just taken on the availability decision yourself.',
+  ]}
+/>
+
+The practical form of this: **scan a design for the zonal resources**. They are the only things that need a second copy, because everything else already has one.
+
+<Callout type="gotcha">
+IAM being global has a consequence people meet at the worst time: an IAM change propagates eventually, not instantly. A role you just created can fail an `AssumeRole` for a few seconds. Retry logic in deployment tooling exists for this.
+</Callout>
+
+## Quotas: soft, hard, and the third kind
+
+<Compare
+  columns={['Soft — request an increase', 'Hard — redesign']}
+  rows={[
+    { label: 'VPCs per Region', values: ['5 by default', '—'] },
+    { label: 'EC2 vCPUs per family', values: ['Varies; frequently the real blocker', '—'] },
+    { label: 'Lambda concurrent executions', values: ['1000 per Region by default', '—'] },
+    { label: 'S3 buckets per account', values: ['10,000 with an increase', '—'] },
+    { label: 'IPv4 CIDRs per VPC', values: ['—', '5 (1 primary + 4 secondary)'] },
+    { label: 'Changing a VPC primary CIDR', values: ['—', 'Impossible'] },
+    { label: 'Security groups per ENI', values: ['5 → 16', 'Not beyond 16'] },
+  ]}
+  chooseWhen={[
+    'You are inside a soft limit and expect to cross it: file the increase now, because approval takes days and sometimes a conversation.',
+    'You are approaching a hard limit: change the design, because no request will save you.',
+  ]}
+/>
+
+The third kind is the one that catches people: **quotas that are per-Region, per-account**. A design that works in one account fails when replicated into twelve, because each one starts at the default.
+
+<Callout type="cost">
+Service Quotas can raise a limit; it cannot raise your budget. A vCPU quota increase that lets an Auto Scaling group grow to 400 instances is also permission to spend accordingly. Pair quota increases with a budget alarm.
+</Callout>
+
+## New accounts are not like your account
+
+A fresh account carries lower defaults than an established one, and some accounts are additionally restricted until they have a billing history. This is why an environment that works in production can fail on first deploy into a brand-new sandbox — and why "it worked in staging" deserves the follow-up "how old is that account?".
+
+<Decision
+  question="An Auto Scaling group is configured for 3–40 instances but never grows past 20, with launch failures logged. Everything else looks correct. What do you check?"
+  options={[
+    { id: 'a', text: 'The EC2 vCPU quota for that instance family in that Region' },
+    { id: 'b', text: 'The number of free IP addresses in the subnets' },
+    { id: 'c', text: 'Both — and the error message tells you which' },
+  ]}
+  answer="c"
+  reveal="Both (a) and (b) produce exactly this symptom, which is why picking either one alone is a coin flip rather than a diagnosis. A vCPU quota gives you VcpuLimitExceeded; subnet exhaustion gives InsufficientFreeAddressesInSubnet. The Auto Scaling activity history carries the actual error, and reading it takes ten seconds — which is the real lesson here. Both are also the two most common causes of a fleet that stops growing at a suspiciously round number."
+/>
+
+## The decision this enables
+
+Before a design ships, two passes: **which resources are zonal** (those need a sibling in another zone), and **which quota does this design consume most of** (that one gets a ticket now rather than at peak).

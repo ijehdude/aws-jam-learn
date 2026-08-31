@@ -1,0 +1,107 @@
+---
+slug: dynamodb-key-design
+title: DynamoDB key design
+summary: The one decision that determines whether DynamoDB scales or throttles, and how to fix a key you have already shipped.
+estimatedMinutes: 14
+concepts: [dynamodb, partition-key, database-decision]
+---
+
+DynamoDB has one hard design decision and it happens before you write any code. Get it right and the table scales indefinitely with predictable latency. Get it wrong and no amount of provisioned capacity helps.
+
+<Diagram id="dynamodb-partitions" />
+
+## How it works
+
+Every item has a **partition key**. DynamoDB hashes it to choose a physical partition. Items with the same partition key live together, sorted by the optional **sort key**.
+
+A single partition is capped at roughly **3,000 read capacity units and 1,000 write capacity units per second** — regardless of what the table is provisioned for. Concentrate traffic on one key and you throttle while the rest of the table sits idle.
+
+<Callout type="gotcha">
+This is why "we provisioned 40,000 WCU and it still throttles" happens. The table has the capacity; one partition does not. The metric that reveals it is `ThrottledRequests` against a table whose consumed capacity is well below provisioned.
+</Callout>
+
+## What makes a key good
+
+<Compare
+  columns={['Good partition key', 'Poor partition key']}
+  rows={[
+    { label: 'Cardinality', values: ['Many distinct values — customerId, orderId', 'Few — status, country, a date'] },
+    { label: 'Traffic distribution', values: ['Roughly even across values', 'One value dwarfs the rest'] },
+    { label: 'Over time', values: ['Stays even as data grows', 'Today’s date takes all writes'] },
+    { label: 'Example', values: ['USER#8f21a4', '2026-03-14 or STATUS#PENDING'] },
+    { label: 'Symptom when wrong', values: ['—', 'Throttling far below provisioned capacity'] },
+  ]}
+  chooseWhen={[
+    'The key has high cardinality and traffic spreads across its values naturally.',
+    'Never deliberately — but you may inherit one, and the fix is write sharding.',
+  ]}
+/>
+
+## Write sharding, for when the key is inherently low-cardinality
+
+Sometimes the natural key really is a date or a tenant. Add a computed suffix:
+
+<Snippet
+  lang="json"
+  filename="sharding.json"
+  code={`// Before — every write on a given day hits one partition.
+{ "pk": "2026-03-14", "sk": "EVENT#08:14:22.114Z", "payload": "..." }
+
+// After — the same logical key, spread across 10 partitions.
+{ "pk": "2026-03-14#7", "sk": "EVENT#08:14:22.114Z", "payload": "..." }
+//                  ▲
+//          hash(itemId) % 10, or a random 0-9
+
+// The cost: reading a whole day now needs 10 queries instead of 1,
+// executed in parallel and merged. That is the trade — write throughput
+// bought with read complexity.`}
+/>
+
+<Callout type="exam">
+"Hot partition", "throttling despite sufficient provisioned capacity", "uneven access" all point at partition key design. The remedy is either a higher-cardinality key or write sharding — never simply more capacity.
+</Callout>
+
+## Single-table design, briefly
+
+DynamoDB rewards putting several entity types in one table with a generic `pk`/`sk` and overloaded meanings, because it lets one query return related items together — an order and its line items in a single request.
+
+It is genuinely more efficient and it is harder to read, harder to change, and unforgiving if the access patterns shift. The honest guidance: start with a table per entity unless you have a specific reason, and reach for single-table design when you have measured that the extra round trips matter.
+
+## Sort keys do more than sort
+
+The sort key enables range queries within a partition, which is where most of DynamoDB's expressiveness lives:
+
+<Snippet
+  lang="text"
+  filename="sort-key-patterns.txt"
+  code={`pk = USER#8f21a4
+
+  sk = PROFILE                     one item     → get the profile
+  sk begins_with ORDER#            many items   → all orders for this user
+  sk between ORDER#2026-01
+            and ORDER#2026-03      a range      → Q1 orders only
+  sk begins_with ORDER#, Limit 10,
+     ScanIndexForward = false                   → 10 most recent orders
+
+All of these are Query operations on one partition: fast, cheap, predictable.
+None of them is a Scan.`}
+/>
+
+<Callout type="cost">
+A `Scan` reads every item in the table and is billed accordingly. A `Query` reads one partition. If you find yourself scanning in production, the key design does not serve the access pattern — that is the signal to add an index, not to raise capacity.
+</Callout>
+
+<Decision
+  question="An events table uses the event date as its partition key. It throttles every day despite being provisioned for 40,000 write units, and consumed capacity shows well under that. What is the fix?"
+  options={[
+    { id: 'a', text: 'Increase provisioned write capacity further' },
+    { id: 'b', text: 'Add a shard suffix to the partition key to spread writes across partitions' },
+    { id: 'c', text: 'Switch the table to on-demand capacity mode' },
+  ]}
+  answer="b"
+  reveal="(a) is what the team has presumably already tried — the table has the capacity, one partition does not, and no table-level number changes a per-partition ceiling. (c) is the same misunderstanding wearing different clothes: on-demand removes capacity planning, not the 1,000 WCU per-partition limit, so it would throttle identically while costing more. (b) addresses the actual cause. Every write on a given day lands on one key; adding a suffix such as 2026-03-14#7 spreads them across ten partitions. The cost is that reading a full day becomes ten parallel queries instead of one."
+/>
+
+## The decision this enables
+
+Before creating a DynamoDB table you can now write down the access patterns, choose a key that serves them, and predict whether traffic will spread — which is the whole design, done in ten minutes, before it becomes a migration.

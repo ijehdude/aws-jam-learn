@@ -1,0 +1,438 @@
+module: networking-1
+title: "Build Your VPC"
+intro: >
+  You are the architect for the payments service from the module frame. Over
+  the next eight steps you will pick an address range, lay out subnets across
+  two Availability Zones, place gateways, wire route tables, and read back a
+  policy of your own making. Nothing here touches a real AWS account — but the
+  template you leave with will run in one.
+estimatedMinutes: 25
+
+steps:
+  - id: frame
+    kind: instruction
+    title: The brief
+    body: >
+      The payments service must never be reachable from the public internet. It
+      must pull vendor security patches every night. It runs across two
+      Availability Zones, eu-west-1a and eu-west-1b, and the deployment window
+      is thirty minutes — so a zone failure must not stop the other zone
+      patching. There is a separate database tier that calls nothing external.
+    expected: >
+      Three requirements, three mechanisms: routing removes inbound reach, a
+      NAT gateway restores outbound reach, and per-AZ gateways keep the window.
+
+  - id: pick-cidr
+    kind: choice
+    title: Choose the VPC range
+    body: >
+      Your organisation's address plan reserves 10.0.0.0/8 for AWS and
+      192.168.0.0/16 for the on-premises network. Two other production VPCs
+      already exist on 10.10.0.0/16 and 10.11.0.0/16. Which range do you take?
+    options:
+      - id: a
+        text: "10.12.0.0/16"
+        correct: true
+        correction: >
+          Right. It follows the existing pattern, sits inside the reserved AWS
+          range, does not overlap either existing VPC, and leaves an obvious
+          next slot at 10.13.0.0/16 for whoever comes after you.
+      - id: b
+        text: "10.10.0.0/16"
+        correct: false
+        correction: >
+          That is the range one of the existing production VPCs already uses.
+          Overlapping CIDRs cannot be peered, joined by Transit Gateway or
+          reached over a VPN — this is a hard block, not a warning.
+      - id: c
+        text: "192.168.4.0/24"
+        correct: false
+        correction: >
+          192.168.0.0/16 is reserved for on-premises. Taking a slice of it now
+          means the eventual VPN either does not come up or routes your traffic
+          to a rack in a building somewhere. Stay inside the AWS allocation.
+      - id: d
+        text: "10.12.0.0/24"
+        correct: false
+        correction: >
+          The right range, and far too small. A /24 leaves 256 addresses for the
+          entire VPC — six subnets in, you are already out. Primary CIDRs cannot
+          be resized, so take the /16.
+
+  - id: build-subnets
+    kind: build
+    title: Lay out the subnets and gateways
+    body: >
+      Build the network. You need a public tier, a private app tier and a
+      private data tier, each present in both eu-west-1a and eu-west-1b. Place
+      an internet gateway, place NAT gateways, and associate every subnet with
+      a route table you have wired yourself. The validator checks the same
+      things a reviewer would.
+    canvas: vpc-designer
+    target:
+      vpcCidr: 10.12.0.0/16
+      azs: [eu-west-1a, eu-west-1b]
+      natPerAz: true
+      tiers:
+        public:
+          subnetsPerAz: 1
+          egress: igw
+          minUsableAddresses: 27
+        app:
+          subnetsPerAz: 1
+          egress: nat
+          zoneLocalNat: true
+          minUsableAddresses: 59
+        data:
+          subnetsPerAz: 1
+          egress: none
+          minUsableAddresses: 27
+
+  - id: nat-placement
+    kind: choice
+    title: Where does the NAT gateway live?
+    body: >
+      A colleague reviewing your build asks why the NAT gateways are in the
+      public subnets rather than beside the app instances they serve. What is
+      the answer?
+    options:
+      - id: a
+        text: "A NAT gateway needs its own route to an internet gateway, which only a public subnet has"
+        correct: true
+        correction: >
+          Exactly. The NAT gateway is a forwarder, not a source of
+          connectivity. In a private subnet it reports Available, accepts your
+          traffic and has nowhere to send it — which presents as a timeout
+          rather than an error, and costs an afternoon.
+      - id: b
+        text: "NAT gateways must be in the same subnet as the internet gateway"
+        correct: false
+        correction: >
+          An internet gateway is not in a subnet at all — it attaches to the
+          VPC. The requirement is that the NAT gateway's subnet has a
+          0.0.0.0/0 route to it.
+      - id: c
+        text: "It is a convention; either subnet works"
+        correct: false
+        correction: >
+          It is a hard requirement. Placing a NAT gateway in a private subnet
+          is one of the most common self-inflicted VPC outages, precisely
+          because nothing reports an error.
+      - id: d
+        text: "Public subnets have higher bandwidth allocations for NAT traffic"
+        correct: false
+        correction: >
+          Bandwidth is not a property of a subnet. A NAT gateway scales to
+          100 Gbps regardless of where it sits — the constraint is routing.
+
+  - id: inspect-route-table
+    kind: inspect
+    title: Read the route table
+    body: >
+      Here is the route table associated with the app tier subnet in
+      eu-west-1a. Read it before answering — the answer is in the table, not in
+      the names.
+    artifact:
+      lang: json
+      content: |
+        {
+          "RouteTableId": "rtb-app-1a",
+          "VpcId": "vpc-payments",
+          "Associations": [
+            { "SubnetId": "subnet-app-1a", "Main": false }
+          ],
+          "Routes": [
+            { "DestinationCidrBlock": "10.12.0.0/16", "GatewayId": "local",   "State": "active" },
+            { "DestinationCidrBlock": "10.12.20.0/24","GatewayId": "local",   "State": "active" },
+            { "DestinationCidrBlock": "0.0.0.0/0",    "NatGatewayId": "nat-1b","State": "active" }
+          ]
+        }
+    question: >
+      What is wrong with this table, given the app tier subnet is in
+      eu-west-1a and a NAT gateway exists in each zone?
+    options:
+      - id: a
+        text: "The default route points at the NAT gateway in the other Availability Zone"
+        correct: true
+        correction: >
+          Correct. nat-1b is in eu-west-1b. Every byte this subnet sends
+          outbound crosses a zone boundary — billed as cross-AZ transfer on top
+          of NAT processing — and the whole point of building a gateway per zone
+          was that eu-west-1a's egress should not depend on eu-west-1b being up.
+      - id: b
+        text: "The 10.12.20.0/24 route to local is redundant and should be removed"
+        correct: false
+        correction: >
+          It is redundant, and it is also harmless and unremovable — the local
+          route always covers the VPC CIDR and always wins inside it. Not the
+          defect worth flagging.
+      - id: c
+        text: "The table is missing a route to the internet gateway"
+        correct: false
+        correction: >
+          It should be missing one. This is a private subnet: a 0.0.0.0/0 route
+          to an internet gateway is exactly what would make it public and break
+          the first requirement in the brief.
+      - id: d
+        text: "The association is not the main route table, so it will not take effect"
+        correct: false
+        correction: >
+          The opposite. An explicit association is what you want; falling back
+          to the main route table is the risky case, because editing that table
+          changes subnets nobody was thinking about.
+
+  - id: sg-chain
+    kind: choice
+    title: Wire the security groups
+    body: >
+      The load balancer talks to the app tier on 8080. The app tier talks to
+      the database on 5432. The app tier will spread to a third zone next
+      quarter. How do you write the database's inbound rule?
+    options:
+      - id: a
+        text: "Allow TCP 5432 with sg-app as the source"
+        correct: true
+        correction: >
+          Right. The rule now says "the app tier may reach the database on
+          5432" — a statement about membership, not address space. The third
+          zone, and every scale-out after it, needs no rule change.
+      - id: b
+        text: "Allow TCP 5432 from 10.12.10.0/24 and 10.12.11.0/24"
+        correct: false
+        correction: >
+          It works until the third zone lands, then silently stops covering the
+          new subnet. It also authorises anything else that happens to be in
+          those ranges, not just the app tier.
+      - id: c
+        text: "Allow TCP 5432 from 10.12.0.0/16"
+        correct: false
+        correction: >
+          That authorises every instance in the VPC — including the public tier.
+          It is the lateral movement path an attacker is looking for after
+          compromising the front door.
+      - id: d
+        text: "Allow all traffic from sg-app"
+        correct: false
+        correction: >
+          Referencing the right group, and on every port. If the app tier is
+          compromised, the database is reachable on every service it happens to
+          be running. Name the port.
+
+  - id: audit
+    kind: inspect
+    title: The data tier's route table
+    body: >
+      Last check. Here is the route table associated with both data tier
+      subnets. The database calls no external service.
+    artifact:
+      lang: json
+      content: |
+        {
+          "RouteTableId": "rtb-data",
+          "Associations": [
+            { "SubnetId": "subnet-data-1a", "Main": false },
+            { "SubnetId": "subnet-data-1b", "Main": false }
+          ],
+          "Routes": [
+            { "DestinationCidrBlock": "10.12.0.0/16", "GatewayId": "local",    "State": "active" },
+            { "DestinationCidrBlock": "0.0.0.0/0",    "NatGatewayId": "nat-1a","State": "active" }
+          ]
+        }
+    question: What do you change?
+    options:
+      - id: a
+        text: "Remove the 0.0.0.0/0 route — the data tier needs no outbound access at all"
+        correct: true
+        correction: >
+          Yes. An unused route is a standing capability, and both exfiltration
+          and crypto-mining depend on egress existing. Removing the route
+          removes the option rather than policing it. If the database later
+          needs one specific AWS service, a VPC endpoint grants that single
+          destination without restoring general egress.
+      - id: b
+        text: "Nothing — an unused route creates no exposure"
+        correct: false
+        correction: >
+          It creates no inbound exposure. It leaves outbound capability
+          available to anything that ends up executing on those hosts, which is
+          the half that matters after a compromise.
+      - id: c
+        text: "Split the table so each zone uses its own NAT gateway"
+        correct: false
+        correction: >
+          That is the right fix for the app tier and the wrong conversation
+          here. You would be carefully optimising traffic that should not exist.
+      - id: d
+        text: "Add a network ACL denying outbound to 0.0.0.0/0"
+        correct: false
+        correction: >
+          It blocks the traffic while leaving the path configured, and NACL
+          denies are blunt enough to catch things you did not intend. Remove
+          the capability rather than filtering it.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you built
+    body: >
+      A 10.12.0.0/16 VPC across two zones. Public subnets carrying the load
+      balancer and one NAT gateway each. App subnets reaching out through their
+      own zone's gateway and reachable from nothing. Data subnets with nowhere
+      to go at all. Security groups that name each other rather than address
+      ranges. Below is the same design as CloudFormation — deploy it into an
+      account you own and the diagram becomes real.
+    snippet:
+      lang: yaml
+      filename: payments-vpc.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: Two-AZ multi-tier VPC — public, private app, private data.
+
+        Parameters:
+          VpcCidr:
+            Type: String
+            Default: 10.12.0.0/16
+
+        Resources:
+          Vpc:
+            Type: AWS::EC2::VPC
+            Properties:
+              CidrBlock: !Ref VpcCidr
+              EnableDnsSupport: true
+              EnableDnsHostnames: true
+
+          Igw:
+            Type: AWS::EC2::InternetGateway
+          IgwAttach:
+            Type: AWS::EC2::VPCGatewayAttachment
+            Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw }
+
+          # ── public tier ───────────────────────────────────────────────
+          PublicA:
+            Type: AWS::EC2::Subnet
+            Properties:
+              VpcId: !Ref Vpc
+              CidrBlock: 10.12.0.0/24
+              AvailabilityZone: !Select [0, !GetAZs '']
+          PublicB:
+            Type: AWS::EC2::Subnet
+            Properties:
+              VpcId: !Ref Vpc
+              CidrBlock: 10.12.1.0/24
+              AvailabilityZone: !Select [1, !GetAZs '']
+
+          PublicRouteTable:
+            Type: AWS::EC2::RouteTable
+            Properties: { VpcId: !Ref Vpc }
+          PublicDefaultRoute:
+            Type: AWS::EC2::Route
+            DependsOn: IgwAttach
+            Properties:
+              RouteTableId: !Ref PublicRouteTable
+              DestinationCidrBlock: 0.0.0.0/0
+              GatewayId: !Ref Igw
+          PublicAAssoc:
+            Type: AWS::EC2::SubnetRouteTableAssociation
+            Properties: { SubnetId: !Ref PublicA, RouteTableId: !Ref PublicRouteTable }
+          PublicBAssoc:
+            Type: AWS::EC2::SubnetRouteTableAssociation
+            Properties: { SubnetId: !Ref PublicB, RouteTableId: !Ref PublicRouteTable }
+
+          # ── one NAT per AZ ────────────────────────────────────────────
+          EipA: { Type: AWS::EC2::EIP, Properties: { Domain: vpc } }
+          EipB: { Type: AWS::EC2::EIP, Properties: { Domain: vpc } }
+          NatA:
+            Type: AWS::EC2::NatGateway
+            Properties: { AllocationId: !GetAtt EipA.AllocationId, SubnetId: !Ref PublicA }
+          NatB:
+            Type: AWS::EC2::NatGateway
+            Properties: { AllocationId: !GetAtt EipB.AllocationId, SubnetId: !Ref PublicB }
+
+          # ── private app tier, zone-local egress ───────────────────────
+          AppA:
+            Type: AWS::EC2::Subnet
+            Properties:
+              VpcId: !Ref Vpc
+              CidrBlock: 10.12.10.0/24
+              AvailabilityZone: !Select [0, !GetAZs '']
+          AppB:
+            Type: AWS::EC2::Subnet
+            Properties:
+              VpcId: !Ref Vpc
+              CidrBlock: 10.12.11.0/24
+              AvailabilityZone: !Select [1, !GetAZs '']
+
+          AppRouteTableA:
+            Type: AWS::EC2::RouteTable
+            Properties: { VpcId: !Ref Vpc }
+          AppRouteTableB:
+            Type: AWS::EC2::RouteTable
+            Properties: { VpcId: !Ref Vpc }
+          AppDefaultRouteA:
+            Type: AWS::EC2::Route
+            Properties:
+              RouteTableId: !Ref AppRouteTableA
+              DestinationCidrBlock: 0.0.0.0/0
+              NatGatewayId: !Ref NatA
+          AppDefaultRouteB:
+            Type: AWS::EC2::Route
+            Properties:
+              RouteTableId: !Ref AppRouteTableB
+              DestinationCidrBlock: 0.0.0.0/0
+              NatGatewayId: !Ref NatB
+          AppAAssoc:
+            Type: AWS::EC2::SubnetRouteTableAssociation
+            Properties: { SubnetId: !Ref AppA, RouteTableId: !Ref AppRouteTableA }
+          AppBAssoc:
+            Type: AWS::EC2::SubnetRouteTableAssociation
+            Properties: { SubnetId: !Ref AppB, RouteTableId: !Ref AppRouteTableB }
+
+          # ── private data tier: no default route, deliberately ─────────
+          DataA:
+            Type: AWS::EC2::Subnet
+            Properties:
+              VpcId: !Ref Vpc
+              CidrBlock: 10.12.20.0/24
+              AvailabilityZone: !Select [0, !GetAZs '']
+          DataB:
+            Type: AWS::EC2::Subnet
+            Properties:
+              VpcId: !Ref Vpc
+              CidrBlock: 10.12.21.0/24
+              AvailabilityZone: !Select [1, !GetAZs '']
+          DataRouteTable:
+            Type: AWS::EC2::RouteTable
+            Properties: { VpcId: !Ref Vpc }
+          DataAAssoc:
+            Type: AWS::EC2::SubnetRouteTableAssociation
+            Properties: { SubnetId: !Ref DataA, RouteTableId: !Ref DataRouteTable }
+          DataBAssoc:
+            Type: AWS::EC2::SubnetRouteTableAssociation
+            Properties: { SubnetId: !Ref DataB, RouteTableId: !Ref DataRouteTable }
+
+          # ── the security group chain ──────────────────────────────────
+          AlbSg:
+            Type: AWS::EC2::SecurityGroup
+            Properties:
+              GroupDescription: Load balancer
+              VpcId: !Ref Vpc
+              SecurityGroupIngress:
+                - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+          AppSg:
+            Type: AWS::EC2::SecurityGroup
+            Properties:
+              GroupDescription: App tier
+              VpcId: !Ref Vpc
+              SecurityGroupIngress:
+                - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref AlbSg }
+          DbSg:
+            Type: AWS::EC2::SecurityGroup
+            Properties:
+              GroupDescription: Data tier
+              VpcId: !Ref Vpc
+              SecurityGroupIngress:
+                - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref AppSg }
+
+        Outputs:
+          VpcId:      { Value: !Ref Vpc }
+          AppSubnets: { Value: !Join [',', [!Ref AppA, !Ref AppB]] }
+          DataSubnets:{ Value: !Join [',', [!Ref DataA, !Ref DataB]] }

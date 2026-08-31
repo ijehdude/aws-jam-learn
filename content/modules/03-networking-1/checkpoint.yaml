@@ -1,0 +1,19 @@
+module: networking-1
+title: "Networking, Part 1 — checkpoint"
+passScore: 70
+# 12 items spanning addressing, placement, routing, filtering and synthesis.
+# The other 15 items in content/items/networking-1.yaml form the drill pool,
+# so the checkpoint is not a replay of the drill you just did.
+items:
+  - net1-cidr-usable-01
+  - net1-cidr-immutable-03
+  - net1-subnet-az-span-04
+  - net1-public-subnet-def-05
+  - net1-local-route-07
+  - net1-nat-placement-09
+  - net1-nat-per-az-11
+  - net1-sg-vs-nacl-13
+  - net1-ephemeral-ports-14
+  - net1-sg-referencing-15
+  - net1-design-payments-19
+  - net1-tier-chain-multi-23

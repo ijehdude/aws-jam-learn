@@ -1,0 +1,92 @@
+---
+slug: designing-multi-vpc
+title: Designing a multi-VPC network
+summary: Assembling the module into a network that segments deliberately, and the checklist for reviewing one.
+estimatedMinutes: 12
+concepts: [transit-gateway, vpc-peering, privatelink, route53-policy, direct-connect]
+---
+
+The module frame: five VPCs, three accounts, an on-premises data centre, and a requirement that payments reaches shared services but not the sandbox.
+
+Here is how the pieces assemble.
+
+## Start with the segments, not the connections
+
+The question is not "which VPCs need connecting" but **"which VPCs must never reach each other"**. That inverts the design and it is the more useful direction, because a connection you never create is easy to add later and a connection you must remove is a migration.
+
+<Snippet
+  lang="text"
+  filename="segments.txt"
+  code={`Segment      VPCs                     May reach
+────────────────────────────────────────────────────────────
+production   prod-app, prod-data      shared-services, on-prem
+staging      staging-app              shared-services
+sandbox      sandbox-a, sandbox-b     nothing internal
+shared       shared-services          reachable BY the above,
+                                      reaches on-prem only
+egress       egress-vpc               the internet
+
+Three Transit Gateway route tables express this exactly.
+Association picks the table; propagation fills it.
+
+The sandbox row is the point. It has internet access through its
+own path and no route to anything internal — which is a property
+of the route table, not a promise anyone has to keep.`}
+/>
+
+## The review checklist
+
+Six questions that catch most multi-VPC problems:
+
+1. **Do any CIDRs overlap?** If yes, connectivity between those two is impossible, and the fix is a re-address rather than a configuration change.
+2. **Is segmentation enforced or merely absent?** "The sandbox cannot reach production because nobody made a peering connection" is not a control.
+3. **Which VPCs have their own NAT gateway, and is any of that traffic avoidable?** Endpoints first.
+4. **Is there exactly one path to on-premises, and has the backup ever carried traffic?**
+5. **Can on-premises resolve VPC names, and can VPCs resolve on-premises names?** Connectivity that works by IP and fails by hostname is a Resolver gap.
+6. **Is anything exposed to another party as a network when it could be a service?** PrivateLink shares one endpoint; peering shares an address space.
+
+<Callout type="gotcha">
+Question six catches a genuinely common over-share. A partner needing to call one API does not need a peering connection to your VPC — that grants network reachability to everything the route tables permit. PrivateLink exposes exactly one service on one port.
+</Callout>
+
+## Where each service belongs
+
+<Compare
+  columns={['Requirement', 'Answer', 'Not']}
+  rows={[
+    { label: 'Two VPCs must talk, no growth', values: ['Peering', 'Transit Gateway — an hourly charge for two attachments'] },
+    { label: 'Many VPCs plus on-premises', values: ['Transit Gateway', 'A peering mesh that grows quadratically'] },
+    { label: 'Expose one API to customers', values: ['PrivateLink', 'Peering into their network'] },
+    { label: 'Private subnet needs S3', values: ['Gateway endpoint — free', 'A NAT gateway processing every byte'] },
+    { label: 'Consistent latency to on-prem', values: ['Direct Connect', 'A VPN, whose latency is the internet’s'] },
+    { label: 'Connectivity this week', values: ['VPN', 'Direct Connect, which takes weeks'] },
+    { label: 'Serve German users from Frankfurt, legally', values: ['Geolocation routing', 'Latency routing, which is usually-but-not-always right'] },
+  ]}
+  chooseWhen={[
+    'The requirement names a number of VPCs, a party, a service, or a legal constraint — each points somewhere specific.',
+    'When two answers seem to fit, the tie-break is nearly always cost at the stated scale.',
+  ]}
+/>
+
+## Back to the frame
+
+The sandbox reaching everything is a routing fact, not an oversight anyone can be blamed for — a full peering mesh grants exactly that, and the only way to express "not the sandbox" in peering is to delete connections and trust that nobody re-adds them.
+
+On a Transit Gateway it is a route table. The sandbox attachment associates with `rt-sandbox`, which has no propagations from anything internal. Adding a seventh VPC does not change the sandbox's reachability, because reachability is now a property of the table rather than of which connections happen to exist.
+
+That is the real argument for a hub, and it is not the connection count.
+
+<Decision
+  question="A partner needs to call one internal API. They propose a VPC peering connection between their VPC and yours. What do you counter with?"
+  options={[
+    { id: 'a', text: 'PrivateLink, exposing that one API as an endpoint service' },
+    { id: 'b', text: 'Peering, with route tables limited to the API’s subnet' },
+    { id: 'c', text: 'A Transit Gateway attachment for their VPC' },
+  ]}
+  answer="a"
+  reveal="(b) is the compromise that sounds careful and is not: route tables control routes, and one edit — by either side, at any point in the next three years — widens it. It also requires non-overlapping CIDRs with a network you do not control. (c) is worse, granting reachability to whatever the gateway's tables permit. (a) shares a service rather than a network: one endpoint, one port, one direction, CIDRs may overlap freely, and the blast radius of a mistake is that one endpoint service."
+/>
+
+## The decision this enables
+
+You can design a multi-VPC network by naming the segments first, and you can review one by asking whether each boundary is enforced by a route table or merely by nobody having drawn a line yet.

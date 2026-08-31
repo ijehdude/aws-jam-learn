@@ -1,0 +1,64 @@
+---
+slug: how-this-works
+title: How this works
+summary: The five-beat loop every module runs, why the wrong answers matter more than the right ones, and how to use this without wasting your time.
+estimatedMinutes: 10
+concepts: [well-architected, shared-responsibility]
+---
+
+Most AWS study material teaches service names. You end up able to say what a NAT gateway is and unable to say whether this design needs one.
+
+This works differently, and it is worth two minutes to understand the shape before you start.
+
+## The loop
+
+Every module runs the same five beats:
+
+1. **Frame.** A situation, not a definition. "Your payments service must never be reachable from the internet but needs nightly patches" is a problem you can hold in your head. "A VPC is a logically isolated network" is not.
+2. **Learn.** Short concept lessons, each ending with **the decision it enables** rather than a summary. Diagrams are content here, not decoration — walk them.
+3. **Decide.** Trade-off drills. Given constraints, pick the service or pattern. This is the part that actually builds the skill.
+4. **Build.** A guided lab with a canvas that validates your design the way a reviewer would.
+5. **Prove.** A checkpoint. Anything you miss goes into a review queue and comes back later.
+
+## The wrong answers are the point
+
+When you answer a drill, you get three blocks back:
+
+- Why the right answer is right.
+- **Why each wrong answer loses.**
+- **Under what different constraint that wrong answer would have been right.**
+
+That third block is the reason this exists. Almost every "wrong" AWS answer is correct somewhere — a NAT instance beats a NAT gateway in a sandbox, a single-AZ database is fine in development, Spot is wrong for a database and right for a batch job.
+
+Learning *when each option wins* is what architecture is. Learning which option is "the answer" is what a question bank teaches, and it stops working the moment a real requirement differs slightly from the one you memorised.
+
+<Callout type="exam">
+Read the constraint-flip on every wrong answer, including the ones you did not pick. Two thirds of the value in a drill is in the options you ruled out — and the exam will eventually ask you the flipped version of one of them.
+</Callout>
+
+## How to actually use it
+
+**Do not read it like a book.** Reading is the least effective of the five beats and the most comfortable, which is a bad combination. If you find yourself nodding along, stop and go do the drill.
+
+**Answer before you are ready.** Getting a drill wrong and reading why is a better use of four minutes than re-reading the lesson until you feel confident. The feeling of confidence is not correlated with being right, which is exactly what the checkpoint is for.
+
+**Let the review queue work.** Items you miss come back on a 1-3-7-16-35 day ladder. Ten minutes of review clears a day's queue, and it is the single highest-return ten minutes available — spaced repetition is not a productivity fad, it is the one finding in learning research that reproduces reliably.
+
+**Nothing is locked.** The recommended order is a recommendation. If you already run production on AWS, skip to what you do not know — the placement diagnostic exists to tell you what that is.
+
+<Decision
+  question="You get a trade-off drill wrong. What is the most useful next action?"
+  options={[
+    { id: 'a', text: 'Re-read the lesson section until the right answer feels obvious' },
+    { id: 'b', text: 'Read why each wrong option loses, and under what constraint it would have won' },
+    { id: 'c', text: 'Note the correct answer and move on to keep momentum' },
+  ]}
+  answer="b"
+  reveal="(c) is how question banks are used and why they produce people who recognise questions rather than reason about designs. (a) feels productive and mostly builds familiarity with the text, which is not the same as being able to decide under a new constraint. (b) is the whole design of this app: the option you eliminated today is the correct answer to a differently-worded question next month, and the constraint-flip is where that difference is spelled out."
+/>
+
+## What is here and what is not
+
+This is not a video course, not a question bank, and not documentation restated. It is a curriculum built around decisions, and it finishes in a scored scenario arena where you are given a broken architecture and a clock.
+
+What it deliberately does not do: provision anything in a real AWS account. The labs are simulations, and every one of them ends with a template you can run yourself in an account you control. That is a safety decision — nobody's first Transit Gateway should be built with your credit card attached to a tutorial.

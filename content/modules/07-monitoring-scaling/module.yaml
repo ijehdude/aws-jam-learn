@@ -1,0 +1,33 @@
+slug: monitoring-scaling
+number: 7
+title: "Monitoring & Scaling"
+frame: >
+  At 02:14 the pager fires: "CPU high on production". By the time someone is
+  awake it has cleared. It happens again at 03:40 and 05:12. Nobody knows
+  whether users were affected, whether the fleet scaled, or whether the alarm
+  is measuring anything a customer would notice.
+estimatedMinutes: 85
+objectives:
+  - Choose between ALB, NLB and Gateway Load Balancer from the protocol and the requirement
+  - Write a health check that fails when the instance is broken and not when a dependency is
+  - Pick a scaling policy and a metric that reflects what users experience
+  - Explain why an Auto Scaling group overshoots, and what damps the loop
+  - Design an alarm somebody would want to be woken by
+domains: [resilient, performant, cost]
+concepts:
+  - cloudwatch-metric
+  - cloudwatch-logs
+  - cloudwatch-alarm
+  - cloudtrail
+  - flow-logs
+  - eventbridge
+  - alb
+  - nlb
+  - gwlb
+  - target-group
+  - health-check
+  - auto-scaling
+  - scaling-policy
+  - observability
+  - cost-monitoring
+prerequisites: [fundamentals, networking-1, compute]

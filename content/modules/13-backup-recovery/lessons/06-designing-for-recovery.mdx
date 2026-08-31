@@ -1,0 +1,99 @@
+---
+slug: designing-for-recovery
+title: Designing for recovery
+summary: Answering the board's question from the module frame, and the checklist for reviewing anyone's disaster recovery plan.
+estimatedMinutes: 12
+concepts: [dr-strategy, rpo-rto, failover-testing, aws-backup, backup-vault-lock]
+---
+
+The board asked what happens if the Region goes down. Here is how to answer it honestly.
+
+## Start with what you can prove
+
+The honest answer has three parts:
+
+1. **What the objectives are** — four hours and one hour, agreed with the business.
+2. **What the design provides** — the strategy, the mechanisms, the measured numbers.
+3. **When it was last tested, and what the measured RTO was.**
+
+If the third part is missing, the honest answer is "we have a plan and we do not know whether it works". That is uncomfortable to say and considerably better than discovering it during the event.
+
+## The review checklist
+
+Seven questions that assess any disaster recovery plan:
+
+1. **What are the RPO and RTO, and who agreed them?** If nobody in the business can name them, the design has no requirement.
+2. **Which strategy does the design implement, and does it match those numbers?** A backup-and-restore design cannot meet a thirty-minute RTO.
+3. **Are backups in a second Region?** Same-Region backups protect against mistakes, not against the scenario being asked about.
+4. **Could a compromised administrator delete the backups?** If yes, the plan does not cover the most damaging realistic scenario.
+5. **Does the design distinguish infrastructure failure from logical error?** Replication protects against one and copies the other.
+6. **When was it last tested end to end, and what was the measured RTO?**
+7. **Is the runbook current?** A runbook referencing an AMI, an instance type or a person who has left is a document rather than a procedure.
+
+<Callout type="gotcha">
+Question five catches the most common structural gap. Teams build Multi-AZ, add a cross-Region replica, and believe they have disaster recovery — with nothing that recovers from a bad migration, which is far more likely than a Region failing.
+</Callout>
+
+## Assembling the answer
+
+For the frame's four-hour RTO and one-hour RPO:
+
+<Snippet
+  lang="text"
+  filename="dr-design.txt"
+  code={`Strategy: pilot light
+
+  DATA (sets the RPO)
+    RDS cross-Region read replica            replication lag ~seconds
+    AWS Backup daily + cross-Region copy     35-day warm, 7-year cold
+    Vault Lock compliance mode               survives a compromised admin
+    S3 Cross-Region Replication + versioning
+    → measured RPO: seconds, against an objective of 1 hour
+
+  COMPUTE (sets the RTO)
+    CloudFormation templates in the repository
+    AMIs copied to the DR Region weekly
+    Nothing running. Nothing billed beyond the replica and storage.
+    → measured RTO at the last test: 3h 52m, against 4 hours
+
+  CUTOVER
+    Route 53 failover records, health-checked
+    TTL 60 (lowered permanently, not during an incident)
+    Secrets replicated to the DR Region
+    KMS key grants in place for the recovery role
+
+  TESTED: 2026-08-14. Three findings, all closed. Next test November.
+
+Note the RPO and RTO are met by different mechanisms and measured
+separately. Replication gives seconds of RPO regardless of the fact
+that the compute takes hours to stand up.`}
+/>
+
+## What it costs, stated plainly
+
+A pilot light for this design costs the cross-Region replica, the backup storage and the AMI copies — a small fraction of a second environment. Say that number alongside the RTO, because the board's real question is usually "is four hours worth what warm standby costs?", and they cannot answer it without both figures.
+
+<Callout type="cost">
+Present the ladder rather than a single option: here is four hours for £X, here is thirty minutes for £4X, here is near-zero for £20X and a permanent operational tax. The business chooses. That conversation is the architect's job, and choosing on their behalf is not.
+</Callout>
+
+## The thing that actually matters
+
+Everything in this module reduces to one sentence: **an untested recovery plan is an assumption.**
+
+The design work is the easy half. The half that determines whether it works is a quarterly exercise that finds three embarrassing things every time — and finding them on a Tuesday in August is enormously cheaper than finding them during the event.
+
+<Decision
+  question="A team presents a disaster recovery plan with a documented four-hour RTO, cross-Region backups, and Vault Lock. It has never been tested. What is your single most important recommendation?"
+  options={[
+    { id: 'a', text: 'Run an end-to-end test and record the measured RTO' },
+    { id: 'b', text: 'Add a warm standby to reduce the RTO' },
+    { id: 'c', text: 'Increase backup frequency to improve the RPO' },
+  ]}
+  answer="a"
+  reveal="(b) and (c) both improve numbers that are currently fictional — spending money to reduce an RTO nobody has measured is optimising a guess. The design as described is genuinely sound: cross-Region backups and Vault Lock cover the two scenarios that matter most. What is unknown is whether it works, and a test reliably surfaces three things — a missing permission, a slower-than-assumed restore, a runbook referencing something that no longer exists. Measure first; then decide whether four hours needs improving."
+/>
+
+## The decision this enables
+
+You can review a disaster recovery plan in seven questions, and you can answer a board's question with a measured number and a date rather than an intention.

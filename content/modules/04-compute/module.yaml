@@ -1,0 +1,31 @@
+slug: compute
+number: 4
+title: "Compute"
+frame: >
+  Your bill says $31,000 a month for EC2. The fleet averages 8% CPU. Someone
+  suggests Reserved Instances, someone else suggests Lambda, and the platform
+  team wants to move everything to containers. All three could be right, and
+  choosing wrongly costs more than doing nothing.
+estimatedMinutes: 80
+objectives:
+  - Read an instance type name and say what it is optimised for
+  - Right-size a workload from utilisation data rather than from the last guess
+  - Choose between On-Demand, Reserved, Savings Plans and Spot for a given demand curve
+  - Decide between EC2, Fargate and Lambda from run length and idle fraction
+  - Use placement groups deliberately, and know when they make things worse
+domains: [performant, cost]
+concepts:
+  - ec2-family
+  - instance-sizing
+  - burstable
+  - on-demand
+  - reserved-instance
+  - savings-plan
+  - spot
+  - placement-group
+  - ami
+  - user-data
+  - lambda
+  - fargate
+  - compute-decision
+prerequisites: [fundamentals]

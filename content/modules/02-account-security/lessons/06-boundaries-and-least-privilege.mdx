@@ -1,0 +1,137 @@
+---
+slug: boundaries-and-least-privilege
+title: Permissions boundaries and least privilege
+summary: How to let a team create their own roles without letting them grant themselves everything, and how to reach least privilege from evidence rather than from guesswork.
+estimatedMinutes: 13
+concepts: [permission-boundary, least-privilege, identity-policy, policy-condition, iam-role]
+---
+
+Two problems remain after SCPs and roles. Delegating IAM without delegating privilege escalation, and arriving at a small policy without spending a month guessing.
+
+## The escalation problem
+
+A developer needs to create roles for their Lambda functions. So you grant `iam:CreateRole` and `iam:AttachRolePolicy`.
+
+They can now create a role with `AdministratorAccess` and assume it. You have not delegated role creation — you have delegated everything, with extra steps.
+
+A **permissions boundary** closes this. It is a policy attached to a principal that caps what that principal's *effective* permissions can be. It grants nothing on its own.
+
+The delegation pattern has two halves, and both are required:
+
+<Snippet
+  lang="json"
+  filename="safe-delegation.json"
+  code={`// ── 1. The boundary itself: the ceiling any new role may reach ──
+// Attached to roles the developer creates, never granting on its own.
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "s3:GetObject", "s3:PutObject",
+      "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query",
+      "logs:CreateLogStream", "logs:PutLogEvents"
+    ],
+    "Resource": "*"
+  }]
+}
+
+// ── 2. The developer's own policy: may create roles, ONLY with that boundary ──
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateRolesOnlyWithBoundary",
+      "Effect": "Allow",
+      "Action": ["iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy"],
+      "Resource": "arn:aws:iam::*:role/app/*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary":
+            "arn:aws:iam::111111111111:policy/AppBoundary"
+        }
+      }
+    },
+    {
+      "Sid": "AndCannotRemoveIt",
+      "Effect": "Deny",
+      "Action": ["iam:DeleteRolePermissionsBoundary"],
+      "Resource": "*"
+    }
+  ]
+}`}
+/>
+
+Now the developer can create any role they like under `/app/`, attach any policy they like, and the resulting role still cannot exceed the boundary. The `Deny` in the second half is not optional — without it they could create a compliant role and then strip the boundary off.
+
+<Callout type="gotcha">
+A permissions boundary is not a grant. A role with a boundary allowing `s3:*` and an identity policy allowing nothing can do nothing. Both must allow — the boundary is an intersection, exactly like an SCP but scoped to one principal.
+</Callout>
+
+## The three ceilings, side by side
+
+<Compare
+  columns={['SCP', 'Permissions boundary', 'Session policy']}
+  rows={[
+    { label: 'Set by', values: ['Organisation administrator', 'Account administrator', 'The code calling AssumeRole'] },
+    { label: 'Applies to', values: ['Every principal in the account', 'One user or role', 'One session'] },
+    { label: 'Lives for', values: ['Until changed', 'Until detached', 'The session'] },
+    { label: 'Typical use', values: ['Region and guardrail enforcement', 'Delegating IAM safely', 'Narrowing a broad role for one task'] },
+  ]}
+  chooseWhen={[
+    'The limit must hold across an entire account or organisational unit.',
+    'You are handing someone the ability to create principals.',
+    'A trusted service assumes a broad role but should only use part of it for this job.',
+  ]}
+/>
+
+## Least privilege, from evidence
+
+Writing a minimal policy up front means guessing which API calls an application makes. It is almost always wrong in both directions — too broad somewhere, missing something that breaks in production.
+
+The workable order is the opposite:
+
+1. **Start permissive in a non-production account**, bounded by an SCP so the blast radius is contained.
+2. **Let it run** through a realistic period — including the monthly job and the deployment path.
+3. **Read what it actually used.** IAM Access Analyzer generates a policy from CloudTrail history.
+4. **Apply the generated policy**, then narrow the resources and add conditions.
+5. **Re-check quarterly** with last-accessed data, which shows services granted and never touched.
+
+<Snippet
+  lang="bash"
+  filename="evidence.sh"
+  code={`# Which services has this role been granted and never used?
+aws iam generate-service-last-accessed-details \\
+  --arn arn:aws:iam::111111111111:role/app-worker
+
+aws iam get-service-last-accessed-details --job-id <id> \\
+  --query 'ServicesLastAccessed[?TotalAuthenticatedEntities==\`0\`].ServiceName'
+
+# Find anything reachable from outside the account or organisation.
+aws accessanalyzer list-findings \\
+  --analyzer-arn <arn> \\
+  --filter '{"status":{"eq":["ACTIVE"]}}'`}
+/>
+
+<Callout type="security">
+IAM Access Analyzer's external-access findings are the highest-value ten minutes in an AWS account. It reports every resource reachable from outside the account or organisation — buckets, roles, keys, queues — and most teams find something they did not intend the first time they run it.
+</Callout>
+
+## Least privilege is a direction, not a destination
+
+A policy that is minimal today is wrong next quarter, because the application changed. What makes least privilege real is not one perfect policy but a loop: grant, observe, narrow, re-check. Teams that treat it as a one-off produce a policy nobody dares touch, which then gets a wildcard added to it during an incident and never gets narrowed again.
+
+<Decision
+  question="A team asks for iam:PassRole on Resource: * so they can deploy Lambda functions. What do you counter with?"
+  options={[
+    { id: 'a', text: 'Grant it — PassRole is harmless without other IAM permissions' },
+    { id: 'b', text: 'Scope it to a role path, with an iam:PassedToService condition' },
+    { id: 'c', text: 'Refuse; deployments should go through a pipeline role instead' },
+  ]}
+  answer="b"
+  reveal="(a) is dangerous and common: PassRole on * lets them attach any existing role — including a highly privileged one — to a function they control, and then run code as it. That is full escalation without a single iam:Create call. (c) is a reasonable long-term direction and does not answer today's request; the pipeline role needs the same scoping anyway. (b) is the practical answer: `Resource: arn:aws:iam::*:role/app/*` with `Condition: {StringEquals: {iam:PassedToService: lambda.amazonaws.com}}` means they can pass only roles under a path you control, and only to Lambda."
+/>
+
+## The decision this enables
+
+You can delegate IAM without delegating escalation, and you can reach a small policy by reading what an application did rather than by imagining what it might do.

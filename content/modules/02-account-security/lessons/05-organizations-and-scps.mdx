@@ -1,0 +1,141 @@
+---
+slug: organizations-and-scps
+title: Organizations and service control policies
+summary: Why accounts are the real isolation boundary, how SCPs set a ceiling nobody inside can raise, and the guardrails worth applying on day one.
+estimatedMinutes: 13
+concepts: [organizations, scp, policy-evaluation, least-privilege]
+---
+
+The strongest isolation boundary in AWS is not a VPC, a security group or an IAM policy. It is an **account**. Blast radius, quotas, billing and permissions all stop at its edge.
+
+Organizations is the tool for having many of them without the administrative cost of having many of them.
+
+<Diagram id="organizations-scp" />
+
+## The structure
+
+A **management account** sits at the root. It handles billing and organisation-wide policy, and it should run no workloads — it is the one account SCPs cannot restrict.
+
+Below it, **organizational units** group accounts by how they should be governed: Production, Development, Sandbox, Security. Accounts move between OUs; policies apply to OUs.
+
+<Callout type="gotcha">
+SCPs do not apply to the management account, at all, ever. A guardrail you tested there and found to work has not been tested. Keep the management account empty and do the work in a member account.
+</Callout>
+
+## An SCP is a ceiling, never a grant
+
+This is the whole model, and it is worth over-learning:
+
+> **Permitted = the SCP allows it AND an identity policy in the account allows it.**
+
+An SCP that allows `s3:*` grants nobody anything. It merely declines to forbid it. Someone still needs an IAM policy.
+
+And the converse, which surprises account administrators: a principal with `AdministratorAccess` cannot exceed the SCP. `AdministratorAccess` means "everything this account may do", and the SCP is what defines that set.
+
+<Compare
+  columns={['SCP', 'Identity policy', 'Permissions boundary']}
+  rows={[
+    { label: 'Scope', values: ['Every principal in the accounts below it', 'The user, group or role it is attached to', 'The single principal it is attached to'] },
+    { label: 'Can grant', values: ['No', 'Yes', 'No'] },
+    { label: 'Can be bypassed from inside the account', values: ['No', 'By a bigger policy', 'No'] },
+    { label: 'Applies to the root user', values: ['Yes, in member accounts', 'No', 'No'] },
+    { label: 'Typical use', values: ['Region restriction, disabling guardrails, deleting logs', 'Day-to-day permissions', 'Letting a team create roles safely'] },
+  ]}
+  chooseWhen={[
+    'The restriction must hold even against a compromised account administrator.',
+    'You are describing what someone should be able to do.',
+    'You are delegating IAM itself and need to cap what the delegate can create.',
+  ]}
+/>
+
+## Guardrails worth having on day one
+
+Four SCPs cover most of the real risk:
+
+<Snippet
+  lang="json"
+  filename="baseline-guardrails.json"
+  code={`{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyLeavingTheOrganization",
+      "Effect": "Deny",
+      "Action": ["organizations:LeaveOrganization"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ProtectTheAuditTrail",
+      "Effect": "Deny",
+      "Action": [
+        "cloudtrail:StopLogging",
+        "cloudtrail:DeleteTrail",
+        "config:DeleteConfigurationRecorder",
+        "guardduty:DeleteDetector"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "RegionRestriction",
+      "Effect": "Deny",
+      "NotAction": [
+        "iam:*", "organizations:*", "route53:*",
+        "cloudfront:*", "support:*", "sts:*"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:RequestedRegion": ["eu-west-1", "eu-central-1"]
+        }
+      }
+    },
+    {
+      "Sid": "RequireEbsEncryption",
+      "Effect": "Deny",
+      "Action": "ec2:CreateVolume",
+      "Resource": "*",
+      "Condition": {
+        "Bool": { "ec2:Encrypted": "false" }
+      }
+    }
+  ]
+}`}
+/>
+
+Note the `NotAction` in the Region restriction. Global services are reached through a Region endpoint — usually `us-east-1` — so restricting Regions without exempting IAM, Route 53, CloudFront and STS breaks the account in ways that are hard to diagnose.
+
+<Callout type="cost">
+An account-per-workload structure makes cost attribution nearly free: the bill is already split. Trying to reconstruct the same split from tags in one giant account is a permanent, losing effort.
+</Callout>
+
+## How many accounts?
+
+<Compare
+  columns={['One account, many VPCs', 'One account per workload per environment']}
+  rows={[
+    { label: 'Blast radius of a compromised admin', values: ['Everything', 'One workload, one environment'] },
+    { label: 'Quota contention', values: ['Teams compete for the same limits', 'Independent'] },
+    { label: 'Cost attribution', values: ['Tags, imperfectly', 'The bill is already split'] },
+    { label: 'Cross-account access setup', values: ['None needed', 'Roles and trust policies to maintain'] },
+    { label: 'Number of things to govern', values: ['One', 'Dozens — needs Organizations and automation'] },
+  ]}
+  chooseWhen={[
+    'A single small team with one product and no compliance boundary — and even then, expect to split later.',
+    'Anything with multiple teams, environments that must not affect each other, or a regulated workload.',
+  ]}
+/>
+
+<Decision
+  question="A developer with AdministratorAccess in a member account cannot create an S3 bucket in us-east-1. The account has no permissions boundary and no deny in its identity policies. What is happening?"
+  options={[
+    { id: 'a', text: 'An SCP on the account’s OU restricts which Regions may be used' },
+    { id: 'b', text: 'AdministratorAccess does not include S3 bucket creation' },
+    { id: 'c', text: 'us-east-1 requires additional account verification' },
+  ]}
+  answer="a"
+  reveal="(b) is simply false — AdministratorAccess is `Action: *` on `Resource: *`. (c) is invented; no Region requires extra verification for bucket creation. (a) is the answer, and the scenario deliberately rules out every in-account explanation to force it: when a principal that should be able to do everything cannot do something, and nothing inside the account explains it, look above the account. That is exactly the property a Region-restriction SCP is bought for."
+/>
+
+## The decision this enables
+
+You can now place a control at the right altitude. If it must survive a compromised administrator, it belongs in an SCP. If it is about what someone should routinely do, it belongs in an identity policy. Confusing the two produces guardrails that do not hold and permissions nobody can change.

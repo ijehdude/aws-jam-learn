@@ -1,0 +1,28 @@
+slug: backup-recovery
+number: 13
+title: "Backup & Recovery"
+frame: >
+  The board has asked what happens if the Region goes down. The answer on
+  paper is a four-hour recovery objective and a one-hour data loss tolerance.
+  Nobody has ever tested it, the runbook references an AMI that no longer
+  exists, and the person who wrote it left in March.
+estimatedMinutes: 80
+objectives:
+  - Translate a business requirement into an RPO and an RTO, and back again
+  - Pick one of the four DR strategies from those two numbers and a budget
+  - Design a backup policy that survives a compromised administrator
+  - Explain why an untested restore is an assumption rather than a capability
+  - Recognise which failures a Multi-AZ design already covers and which it does not
+domains: [resilient, cost, secure]
+concepts:
+  - rpo-rto
+  - dr-strategy
+  - aws-backup
+  - backup-vault-lock
+  - cross-region-backup
+  - pilot-light
+  - warm-standby
+  - failover-testing
+  - multi-az
+  - s3-versioning
+prerequisites: [fundamentals, databases, storage]

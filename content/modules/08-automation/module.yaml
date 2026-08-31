@@ -1,0 +1,31 @@
+slug: automation
+number: 8
+title: "Automation"
+frame: >
+  The staging environment has not matched production since March. Nobody knows
+  which of the two is right, the person who built staging has left, and the
+  runbook for rebuilding it is a Confluence page last edited two years ago that
+  references an AMI that no longer exists.
+estimatedMinutes: 80
+objectives:
+  - Read a CloudFormation template and predict what a change set would report
+  - Choose between a template, a nested stack and a StackSet for a given scope
+  - Explain what drift is, how it happens, and why the next deploy may revert a fix
+  - Decide between Parameter Store and Secrets Manager from the rotation requirement
+  - Replace SSH and bastion access with Session Manager, and say why that is safer
+domains: [secure, resilient, cost]
+concepts:
+  - cloudformation
+  - template-anatomy
+  - change-set
+  - stack-drift
+  - nested-stack
+  - stack-set
+  - cdk
+  - iac
+  - systems-manager
+  - parameter-store
+  - secrets-manager
+  - session-manager
+  - patch-manager
+prerequisites: [fundamentals, account-security]

@@ -1,0 +1,124 @@
+---
+slug: s3-classes-and-lifecycle
+title: S3 classes and lifecycle
+summary: What each storage class trades for its price, the minimum-duration charges that catch people out, and how to tier data without anyone remembering to.
+estimatedMinutes: 13
+concepts: [s3-storage-class, s3-lifecycle, s3-versioning, durability]
+---
+
+S3 is one API with seven price points behind it. Every class stores data with the same eleven nines of durability. What changes is how fast you can get it back, what that costs, and what you commit to.
+
+<Diagram id="s3-storage-classes" />
+
+## The classes, and what each one asks of you
+
+Reading the table above, three patterns:
+
+- **Retrieval time** goes from milliseconds to 48 hours.
+- **Minimum billable duration** goes from none to 180 days.
+- **Zone count** drops to one in One Zone-IA — the only class where durability is genuinely lower in practice.
+
+<Callout type="gotcha">
+The minimum duration charge is the trap. Store an object in Glacier Deep Archive, delete it a week later, and you are billed for 180 days. Lifecycle rules that move objects to a deep class too early can *increase* the bill for data that turns out to be short-lived.
+</Callout>
+
+## Intelligent-Tiering, and when it is the honest answer
+
+Intelligent-Tiering moves objects between frequent and infrequent tiers based on actual access, for a small per-object monitoring charge. There is no retrieval fee and no minimum duration for the main tiers.
+
+<Compare
+  columns={['Intelligent-Tiering', 'Explicit lifecycle rules']}
+  rows={[
+    { label: 'Needs to know the pattern', values: ['No — that is the point', 'Yes'] },
+    { label: 'Overhead', values: ['Per-object monitoring charge', 'None'] },
+    { label: 'Small objects', values: ['Monitoring fee can exceed the saving under ~128 KB', 'Fine'] },
+    { label: 'Reacts to changing access', values: ['Yes, automatically', 'No — the rule is fixed'] },
+    { label: 'Retrieval fees', values: ['None in the main tiers', 'Yes, in IA and Glacier classes'] },
+  ]}
+  chooseWhen={[
+    'You genuinely do not know the access pattern, or it varies per object. Most data lakes.',
+    'The pattern is known and stable — logs read for a week, then never again.',
+  ]}
+/>
+
+<Callout type="cost">
+Intelligent-Tiering is not free and is often cheaper than being wrong. The one case where it clearly loses is very small objects, where the per-object monitoring charge outweighs the storage saving.
+</Callout>
+
+## Lifecycle policies
+
+A lifecycle policy is the mechanism that makes tiering happen without anyone remembering. Two kinds of rule: **transition** moves objects between classes, **expiration** deletes them.
+
+<Snippet
+  lang="json"
+  filename="lifecycle.json"
+  code={`{
+  "Rules": [
+    {
+      "Id": "logs-tier-then-expire",
+      "Filter": { "Prefix": "logs/" },
+      "Status": "Enabled",
+      "Transitions": [
+        { "Days": 30,  "StorageClass": "STANDARD_IA" },
+        { "Days": 90,  "StorageClass": "GLACIER_IR" },
+        { "Days": 365, "StorageClass": "DEEP_ARCHIVE" }
+      ],
+      "Expiration": { "Days": 2555 }
+    },
+    {
+      "Id": "clean-up-old-versions",
+      "Filter": {},
+      "Status": "Enabled",
+      "NoncurrentVersionTransitions": [
+        { "NoncurrentDays": 30, "StorageClass": "GLACIER_IR" }
+      ],
+      "NoncurrentVersionExpiration": { "NoncurrentDays": 365 }
+    },
+    {
+      "Id": "reclaim-failed-uploads",
+      "Filter": {},
+      "Status": "Enabled",
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
+    }
+  ]
+}`}
+/>
+
+The third rule is the one nobody writes and everybody needs. Failed multipart uploads leave parts behind that are billed indefinitely and are invisible in the console object listing. On a bucket with a lot of large-file traffic this quietly accumulates into real money.
+
+<Callout type="security">
+Versioning turns a delete into a delete *marker*: the object is still there, one version down. That is what makes accidental deletion recoverable — and it means noncurrent versions keep accruing storage cost until a lifecycle rule expires them. Turn on versioning, then immediately write the rule that cleans up after it.
+</Callout>
+
+## Reading the shape of the bill
+
+Three lines dominate an S3 bill, and they respond to different fixes:
+
+<Compare
+  columns={['Storage', 'Requests', 'Data transfer out']}
+  rows={[
+    { label: 'Driven by', values: ['GB-months per class', 'PUT, GET, LIST counts', 'Bytes leaving AWS'] },
+    { label: 'Reduce it by', values: ['Lifecycle tiering, expiring old versions', 'Fewer, larger objects; caching', 'CloudFront in front of the bucket'] },
+    { label: 'Common surprise', values: ['Noncurrent versions; abandoned multipart parts', 'Millions of tiny objects; LIST in a loop', 'Serving assets directly from S3 to the internet'] },
+  ]}
+  chooseWhen={[
+    'Storage dominates — write lifecycle rules first.',
+    'Requests dominate — the object size distribution is usually the cause.',
+    'Transfer dominates — put a CDN in front; the transfer to CloudFront is free.',
+  ]}
+/>
+
+<Decision
+  question="400 TB of analytics output. 20 TB is queried regularly; the other 380 TB has not been read in two years but must be retained for seven. What is the policy?"
+  options={[
+    { id: 'a', text: 'Intelligent-Tiering on everything and let AWS decide' },
+    { id: 'b', text: 'Lifecycle: Standard for 30 days, then Glacier Deep Archive, expire at seven years' },
+    { id: 'c', text: 'Move it all to Glacier Deep Archive immediately' },
+  ]}
+  answer="b"
+  reveal="(c) breaks the 20 TB that is actively queried — 12 to 48 hour retrieval on a working dataset is not a tiering decision, it is an outage. (a) is defensible and pays a per-object monitoring charge forever to rediscover a pattern you already know: this data is read soon after it is written or not at all. (b) encodes exactly that, and the expiration matters as much as the transition — without it you are still storing year eight, which is the part legal never asked for and finance always finds."
+/>
+
+## The decision this enables
+
+You can look at a bucket and write a policy: how long is data hot, when does it go cold, when may it be deleted — and then never think about it again, which is the actual goal.

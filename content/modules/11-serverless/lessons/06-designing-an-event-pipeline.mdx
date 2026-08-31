@@ -1,0 +1,100 @@
+---
+slug: designing-an-event-pipeline
+title: Designing an event pipeline
+summary: Assembling the module into the order-placed pipeline from the frame, and the checklist for reviewing one.
+estimatedMinutes: 12
+concepts: [event-driven, sns, sqs, dlq, idempotency, step-functions]
+---
+
+Back to the frame: an order is placed, and four things must happen. Today one function does all four in sequence, so a slow email provider fails orders.
+
+## Separate the shapes
+
+The four consumers are not the same shape, and that is the design:
+
+- **Billing** must happen exactly once, in order per customer, and its failure must block fulfilment.
+- **Warehouse** must happen once, order does not matter, and it can be retried for hours.
+- **Analytics** must not lose events and cares nothing about latency.
+- **Email** is best-effort — a failed email should never fail an order.
+
+Putting all four behind one queue treats them identically. Putting all four inside one function couples their failures.
+
+<Snippet
+  lang="text"
+  filename="pipeline.txt"
+  code={`API Gateway ──▶ Lambda: validate + persist ──▶ 202 to the client
+                        │
+                        ▼
+                  EventBridge bus  "order.placed"
+                        │
+      ┌─────────────────┼──────────────────┬────────────────────┐
+      ▼                 ▼                  ▼                    ▼
+  billing queue    warehouse queue    analytics stream    email queue
+  (FIFO, group     (standard)         (Kinesis)           (standard)
+   = customerId)         │                  │                    │
+      │                  ▼                  ▼                    ▼
+      │            warehouse fn        Firehose ──▶ S3      email fn
+      ▼                  │                                       │
+  Step Functions:        ▼                                       ▼
+  charge → reserve   warehouse DLQ                          email DLQ
+  → compensate                                        (alarmed, not paged)
+
+Why each choice:
+  billing    FIFO — order per customer, and a saga for the compensation
+  warehouse  standard queue — retryable for hours, order irrelevant
+  analytics  stream — replayable, and Firehose lands it without code
+  email      separate queue — its failure cannot reach the order path`}
+/>
+
+## The review checklist
+
+Six questions that catch most event-driven faults:
+
+1. **Does each consumer get its own copy, or are they competing?** A queue with several consumers attached is the classic mistake.
+2. **Where does a poison message go?** Every queue needs a DLQ, and every DLQ needs an alarm on its depth. A DLQ nobody watches is a bin.
+3. **Is every consumer idempotent?** At-least-once delivery makes this mandatory, not optional.
+4. **Is the visibility timeout at least six times the processing time?** Too short and you get concurrent duplicate processing that looks like a code bug.
+5. **Does a failure in one consumer affect the others?** If yes, they are sharing something they should not.
+6. **Is anything asynchronous discarding failures silently?** Asynchronous Lambda invocation retries twice, then drops the event with no record.
+
+<Callout type="security">
+A dead-letter queue with no alarm on `ApproximateNumberOfMessagesVisible` is worse than no DLQ, because the team believes failures are being captured. They are — into a queue nobody has opened in eight months.
+</Callout>
+
+## What to alarm on
+
+<Compare
+  columns={['Metric', 'What it means', 'Why it matters']}
+  rows={[
+    { label: 'DLQ depth > 0', values: ['Something failed repeatedly', 'The only signal that a poison message exists'] },
+    { label: 'Queue age of oldest message', values: ['The backlog is not draining', 'Better than depth — a big queue draining fast is fine'] },
+    { label: 'Kinesis iterator age', values: ['A consumer is falling behind', 'Past retention, data is lost silently'] },
+    { label: 'Lambda throttles', values: ['Concurrency limit reached', 'Events are being rejected, not queued'] },
+    { label: 'Step Functions failed executions', values: ['A business process did not complete', 'Closest thing to a symptom a customer would feel'] },
+  ]}
+  chooseWhen={[
+    'Alarm on all five. They are the ones that indicate lost or stuck work.',
+    'Age of oldest message is the better default than depth — it measures the thing that hurts.',
+  ]}
+/>
+
+## The failure that defines the design
+
+The frame's problem was that a slow email provider failed orders. Every choice above is downstream of fixing that one thing: the email consumer has its own queue, its own DLQ, and its own failure mode, and nothing about it can reach the order path.
+
+That is what "decoupling" actually means, and it is why "just use a queue" needed four different answers.
+
+<Decision
+  question="Reviewing an event pipeline, you find a DLQ configured on every queue and no alarms on any of them. What is your finding?"
+  options={[
+    { id: 'a', text: 'The DLQs give false confidence — alarm on depth, or failures accumulate unseen' },
+    { id: 'b', text: 'It is fine; DLQs are inspected during incidents' },
+    { id: 'c', text: 'The DLQs should be replaced with on-failure destinations' },
+  ]}
+  answer="a"
+  reveal="(b) has the causality backwards — you inspect a DLQ during an incident you already know about, and the whole point of a DLQ is to reveal the failures nobody has noticed. (c) swaps one mechanism for another with the same gap. (a) is the finding: an unmonitored DLQ is a bin that makes the team believe failures are handled. One alarm on ApproximateNumberOfMessagesVisible greater than zero turns it into what it was supposed to be."
+/>
+
+## The decision this enables
+
+You can look at an event-driven system and answer the six questions — copies or competition, where poison goes, idempotency, visibility timeout, blast radius, and silent discards. Those six catch nearly everything.

@@ -1,0 +1,226 @@
+module: storage
+title: "Design a storage tiering plan"
+intro: >
+  400 TB of analytics output, a seven-year retention obligation, and a finance
+  team that has noticed. You will pick the right storage shape, read a bill that
+  does not match the object listing, and leave with a lifecycle policy that does
+  the tiering without anyone remembering to.
+estimatedMinutes: 22
+
+steps:
+  - id: brief
+    kind: instruction
+    title: What you know
+    body: >
+      400 TB in S3. About 20 TB is queried by analysts most weeks; the other
+      380 TB has not been read in two years. Legal requires seven-year
+      retention and forbids deletion before then. Versioning is enabled. The
+      nightly ingest job writes large files and occasionally fails partway.
+    expected: >
+      Two problems hiding in that paragraph: the tiering opportunity everyone
+      can see, and a bill that will not match the object listing because of
+      versioning and failed uploads.
+
+  - id: shape
+    kind: choice
+    title: Is S3 even right?
+    body: >
+      Before tiering, confirm the shape. The analytics jobs read whole files,
+      in parallel, from many nodes, and never modify them in place. Is object
+      storage the right home?
+    options:
+      - id: a
+        text: "Yes — written whole, read whole, many readers, no in-place modification"
+        correct: true
+        correction: >
+          Right, and that sentence is the whole test. Access pattern decides
+          the storage shape; volume never does. A petabyte read whole belongs
+          in S3, and a gigabyte edited in place belongs on EBS.
+      - id: b
+        text: "No — 400 TB is too much for S3; it needs a filesystem"
+        correct: false
+        correction: >
+          Volume is the one input that does not decide this. S3 has no
+          practical size limit, and filesystems get harder at that scale, not
+          easier.
+      - id: c
+        text: "No — many parallel readers need EFS for concurrent access"
+        correct: false
+        correction: >
+          EFS gives concurrent access with POSIX semantics, which this workload
+          does not need. S3 already serves unlimited parallel readers, at a
+          fraction of the price per gigabyte.
+      - id: d
+        text: "Only if the files are under 5 GB each"
+        correct: false
+        correction: >
+          Individual objects can be up to 5 TB. The 5 GB figure is the point
+          above which multipart upload becomes mandatory — a different limit.
+
+  - id: bill-mismatch
+    kind: inspect
+    title: The bill does not match the objects
+    body: >
+      Storage Lens reports far more billed storage than the total size of the
+      objects visible in the console. Read the summary before answering.
+    artifact:
+      lang: json
+      content: |
+        {
+          "Bucket": "analytics-output-eu",
+          "CurrentVersionStorageBytes":     "400.2 TB",
+          "NoncurrentVersionStorageBytes":  "112.7 TB",
+          "IncompleteMultipartUploadBytes":  "38.4 TB",
+          "DeleteMarkerObjectCount":         1840221,
+          "VersioningStatus": "Enabled",
+          "LifecycleRules": []
+        }
+    question: What accounts for the extra 151 TB you are being billed for?
+    options:
+      - id: a
+        text: "Noncurrent versions and parts left behind by incomplete multipart uploads"
+        correct: true
+        correction: >
+          Exactly — 112.7 TB of old versions and 38.4 TB of abandoned upload
+          parts, neither of which appears in a normal object listing. Two
+          lifecycle rules fix it: NoncurrentVersionExpiration and
+          AbortIncompleteMultipartUpload. The second is the one nobody writes
+          and every bucket with a flaky large-file ingest needs.
+      - id: b
+        text: "Delete markers, at 1.84 million of them"
+        correct: false
+        correction: >
+          Delete markers are tiny and effectively free. They do hurt *listing
+          performance* at that count, which is worth knowing — but they are not
+          151 TB.
+      - id: c
+        text: "Objects in Glacier classes being billed at Standard rates"
+        correct: false
+        correction: >
+          Archived objects bill at their own class rate. A restored copy is
+          billed separately at Standard for the restore window, which is a real
+          cost and not this one.
+      - id: d
+        text: "Cross-Region Replication duplicating the data"
+        correct: false
+        correction: >
+          Replication cost appears against the destination bucket, and none is
+          configured here. It would also not show up as noncurrent versions.
+
+  - id: tiering
+    kind: choice
+    title: Choose the tiering policy
+    body: >
+      20 TB is queried regularly. 380 TB has not been read in two years and
+      must be retained for seven. What policy do you write?
+    options:
+      - id: a
+        text: "Standard for 30 days, then Glacier Deep Archive, expiring at seven years"
+        correct: true
+        correction: >
+          Right. The access pattern is known — read soon after writing or not
+          at all — so an explicit rule encodes it with no monitoring overhead.
+          Note the expiration matters as much as the transition: without it you
+          are still storing year eight, which legal never asked for and finance
+          always finds.
+      - id: b
+        text: "Intelligent-Tiering across the whole bucket"
+        correct: false
+        correction: >
+          Defensible, and it pays a per-object monitoring charge forever to
+          rediscover a pattern you already know. Intelligent-Tiering earns its
+          keep when the pattern is genuinely unknown or varies per object.
+      - id: c
+        text: "Move everything to Glacier Deep Archive immediately"
+        correct: false
+        correction: >
+          The 20 TB analysts query would need 12 to 48 hours per retrieval.
+          That is not a tiering decision, it is an outage.
+      - id: d
+        text: "Standard-IA for everything, with no expiration"
+        correct: false
+        correction: >
+          Standard-IA is far more expensive than Glacier for data untouched in
+          two years, and without an expiration rule the bill grows forever.
+
+  - id: immutability
+    kind: choice
+    title: Legal adds a requirement
+    body: >
+      Legal now states that the retained records must not be deletable by
+      anyone, including an account administrator, for the full seven years.
+      What do you add?
+    options:
+      - id: a
+        text: "S3 Object Lock in Compliance mode with a seven-year retention period"
+        correct: true
+        correction: >
+          Right. Compliance mode prevents deletion or shortening of the
+          retention period by any principal, including root, until it expires.
+          One thing to catch now rather than later: Object Lock can only be
+          enabled at bucket creation, so this may mean a new bucket and a copy.
+      - id: b
+        text: "MFA Delete on the bucket"
+        correct: false
+        correction: >
+          MFA Delete raises the bar and does not remove the possibility.
+          Someone with the root credential and the MFA device can still delete,
+          which fails the "including an administrator" clause.
+      - id: c
+        text: "An SCP denying s3:DeleteObject on the bucket"
+        correct: false
+        correction: >
+          Strong, and an organisation administrator can amend the SCP. It is a
+          policy control rather than an immutability guarantee — good for
+          internal guardrails, insufficient for a regulator.
+      - id: d
+        text: "Rely on the Glacier Deep Archive 180-day minimum duration"
+        correct: false
+        correction: >
+          The minimum duration is a billing construct. It does not prevent
+          deletion; you simply pay for the remaining days.
+
+  - id: takeaway
+    kind: takeaway
+    title: The policy
+    body: >
+      Access pattern chose the shape, a Storage Lens read found 151 TB nobody
+      knew about, an explicit lifecycle rule encoded a known pattern, and Object
+      Lock satisfied legal. Below is the policy, including the two rules that
+      are almost always missing.
+    snippet:
+      lang: json
+      filename: lifecycle.json
+      content: |
+        {
+          "Rules": [
+            {
+              "Id": "tier-then-expire",
+              "Filter": { "Prefix": "output/" },
+              "Status": "Enabled",
+              "Transitions": [
+                { "Days": 30,  "StorageClass": "STANDARD_IA" },
+                { "Days": 90,  "StorageClass": "GLACIER_IR" },
+                { "Days": 365, "StorageClass": "DEEP_ARCHIVE" }
+              ],
+              "Expiration": { "Days": 2555 }
+            },
+
+            {
+              "Id": "clean-up-noncurrent-versions",
+              "Filter": {},
+              "Status": "Enabled",
+              "NoncurrentVersionTransitions": [
+                { "NoncurrentDays": 30, "StorageClass": "GLACIER_IR" }
+              ],
+              "NoncurrentVersionExpiration": { "NoncurrentDays": 365 }
+            },
+
+            {
+              "Id": "reclaim-abandoned-uploads",
+              "Filter": {},
+              "Status": "Enabled",
+              "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
+            }
+          ]
+        }

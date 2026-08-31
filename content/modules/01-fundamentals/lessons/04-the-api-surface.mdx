@@ -1,0 +1,79 @@
+---
+slug: the-api-surface
+title: Four doors to one API
+summary: Console, CLI, SDK and infrastructure as code all call the same API — so the choice between them is entirely about repeatability.
+estimatedMinutes: 11
+concepts: [api-surface, iac, pillar-operational-excellence]
+---
+
+Everything in AWS is an API call. The console is a web application that makes them, the CLI is a program that makes them, an SDK is a library that makes them, and CloudFormation is a service that makes them on your behalf. There is no privileged path.
+
+That matters because it means the choice between them is never about capability. It is about what happens the second time.
+
+## The four doors
+
+<Compare
+  columns={['Console', 'CLI', 'SDK', 'Infrastructure as code']}
+  rows={[
+    { label: 'Best at', values: ['Looking at something', 'Doing something once', 'Doing something inside an application', 'Doing something the same way forever'] },
+    { label: 'Repeatable', values: ['No', 'With a script', 'Yes, in your code', 'Yes, by design'] },
+    { label: 'Reviewable before it runs', values: ['No', 'Rarely', 'In code review', 'Yes — a diff, then a change set'] },
+    { label: 'Leaves a record of intent', values: ['CloudTrail records the call, not the reason', 'Same', 'Same', 'The template is the reason'] },
+    { label: 'Recovers a deleted environment', values: ['From memory and screenshots', 'If someone kept the script', 'If the code still runs', 'Redeploy the template'] },
+  ]}
+  chooseWhen={[
+    'You are exploring, or reading state, or learning what a service even offers.',
+    'A one-off operational task, or the fastest way to check something a page would take four clicks to show.',
+    'The action is part of your application’s behaviour rather than its deployment.',
+    'Anything that must exist tomorrow, in another account, or after somebody deletes it.',
+  ]}
+/>
+
+<Callout type="gotcha">
+The console silently does more than it shows. Creating a load balancer through the wizard can also create a security group, a target group and listener rules. Reproduce that by hand later and you will miss one — which is exactly the class of drift infrastructure as code exists to prevent.
+</Callout>
+
+## ClickOps is not a moral failing
+
+It is a *time* trade, and it is often the right one.
+
+Exploring a new service in the console is faster than reading the API reference. The cost arrives later: nobody can tell what was configured deliberately and what was a default, and the environment cannot be rebuilt without the person who built it.
+
+The rule that actually works: **the console is for questions, code is for answers.** Explore freely, then write down what you learned as a template.
+
+<Snippet
+  lang="bash"
+  filename="explore-then-encode.sh"
+  code={`# 1. Explore in the console until you know what you want.
+
+# 2. Read back what actually got created — including the parts
+#    the wizard added without telling you.
+aws elbv2 describe-load-balancers --names my-alb
+aws elbv2 describe-target-groups --load-balancer-arn <arn>
+aws ec2 describe-security-groups --filters Name=group-name,Values='*my-alb*'
+
+# 3. Encode it, delete the hand-made version, redeploy from the template.
+#    If the redeploy does not produce the same thing, the template is wrong
+#    now rather than during an incident later.`}
+/>
+
+## Credentials follow the same rule
+
+<Callout type="security">
+The CLI and SDKs read credentials from a chain: environment variables, then the shared credentials file, then the instance or container role. On anything running inside AWS, the role at the end of that chain is what you want — it rotates automatically and cannot be committed to a repository. Long-lived access keys in `~/.aws/credentials` are for laptops, and increasingly not even those.
+</Callout>
+
+<Decision
+  question="An engineer fixes a production outage by changing a security group rule in the console. The outage ends. What is the remaining problem?"
+  options={[
+    { id: 'a', text: 'Nothing — the outage is over and the change is recorded in CloudTrail' },
+    { id: 'b', text: 'The template no longer matches reality, and the next deploy may revert the fix' },
+    { id: 'c', text: 'Console changes are not audited, so there is no record of who did it' },
+  ]}
+  answer="b"
+  reveal="Console actions are ordinary API calls, so CloudTrail records them with the caller and timestamp — (c) is simply untrue. That record is also why (a) is tempting. But CloudTrail captured the call, not the intent, and the stack now has drift: the next CloudFormation deploy may quietly undo the fix and reopen the outage. Fixing production by hand during an incident is correct; the work is not finished until the change is back in the template."
+/>
+
+## The decision this enables
+
+For any change, you can now ask the only question that matters: **will anyone need this to happen again?** If yes, it belongs in code, even if you do the first one by hand at 3 a.m.

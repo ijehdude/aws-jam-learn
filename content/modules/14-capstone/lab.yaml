@@ -1,0 +1,263 @@
+module: capstone
+title: "The acquisition"
+intro: >
+  One system, three stages, and no lessons in front of them. Every decision
+  here has been taught somewhere in modules 1 through 13; what is new is that
+  they arrive together, and that a choice made in the first stage constrains
+  what is available in the third. Work in order.
+estimatedMinutes: 75
+
+steps:
+  - id: brief
+    kind: instruction
+    title: What you have been given
+    body: >
+      Two m5.4xlarge instances in eu-west-1a running a Java monolith and a
+      PostgreSQL database on the same host. Credentials in a .env file baked
+      into the AMI. A nightly cron that queries the database, writes a CSV, and
+      emails it to the warehouse — silently doing nothing when the query fails.
+      Peak trading is twenty times baseline and lasts four hours. The existing
+      corporate VPC uses 10.0.0.0/16 and the two networks must eventually be
+      peered.
+    expected: >
+      Three problems that are not the same problem. A single-AZ deployment with
+      no horizontal scale, a credential handling story that fails an audit, and
+      an integration that loses data without telling anyone. Address the
+      network first, because it constrains everything after it.
+
+  - id: address-plan
+    kind: choice
+    title: Choose the address range
+    body: >
+      The corporate VPC is 10.0.0.0/16 and the two must peer eventually. You
+      expect roughly 2,000 addresses in use at peak, growing to perhaps 8,000
+      over five years.
+    options:
+      - id: a
+        text: "10.40.0.0/16 — non-overlapping, with room to spare"
+        correct: true
+        correction: >
+          Right. Peering will not route between overlapping ranges, so
+          non-overlap is a hard constraint rather than a preference. A /16
+          costs nothing extra and removes the renumbering project that a tight
+          range guarantees in year three.
+      - id: b
+        text: "10.0.0.0/16 — matching the corporate range for consistency"
+        correct: false
+        correction: >
+          Identical ranges cannot peer at all. Consistency of address *scheme*
+          is worth having; consistency of address *space* forecloses every
+          future connection.
+      - id: c
+        text: "10.40.0.0/22 — sized to the 2,000 addresses actually needed"
+        correct: false
+        correction: >
+          It fits today and leaves no room for the growth in the brief, and
+          address space inside a private range is free. Sizing tightly is
+          correct when the range is genuinely scarce — a shared corporate
+          allocation you have been given a slice of.
+      - id: d
+        text: "172.31.0.0/16 — the default VPC range, already familiar"
+        correct: false
+        correction: >
+          It does not overlap the corporate VPC, and it is the range every
+          default VPC in every account uses, so it collides with the next
+          account you peer with. Deliberate allocation is the point.
+
+  - id: build-network
+    kind: build
+    title: Lay out the network
+    body: >
+      Two availability zones. A public tier for the load balancer, a private
+      tier for the application with egress for package updates, and an isolated
+      tier for the database with no route to the internet at all. Size the
+      subnets for the peak in the brief, and remember that a zone's egress
+      should not depend on another zone.
+    canvas: vpc-designer
+    target:
+      vpcCidr: 10.40.0.0/16
+      azs: [eu-west-1a, eu-west-1b]
+      natPerAz: true
+      tiers:
+        public:
+          subnetsPerAz: 1
+          egress: igw
+          minUsableAddresses: 59
+        app:
+          subnetsPerAz: 1
+          egress: nat
+          zoneLocalNat: true
+          minUsableAddresses: 507
+        data:
+          subnetsPerAz: 1
+          egress: none
+          minUsableAddresses: 123
+
+  - id: build-tiers
+    kind: build
+    title: Place the application
+    body: >
+      Now put the system into that network. Public entry on 443, an application
+      tier that only accepts traffic from the load balancer, and a database
+      that only accepts traffic from the application. Peak is twenty times
+      baseline, so the application tier must span both zones, and the database
+      must survive losing one.
+    canvas: tier-builder
+    target:
+      azs: [eu-west-1a, eu-west-1b]
+      tiers:
+        alb:
+          minAzs: 2
+          placement: public
+          publicPort: 443
+        app:
+          minAzs: 2
+          placement: private
+          port: 8080
+        data:
+          placement: private
+          port: 5432
+          requireStandby: true
+
+  - id: inspect-secrets
+    kind: inspect
+    title: The credentials in the AMI
+    body: >
+      The application reads its database password from an environment file
+      baked into the image. Here is the relevant part of the launch template.
+      Two people have proposed fixes.
+    artifact:
+      lang: yaml
+      content: |
+        LaunchTemplateData:
+          ImageId: ami-0c4f9e2b17d3a8e51   # contains /opt/app/.env
+          IamInstanceProfile:
+            Arn: arn:aws:iam::444455556666:instance-profile/app-tier
+          UserData: !Base64 |
+            #!/bin/bash
+            source /opt/app/.env
+            systemctl start app
+        # /opt/app/.env  (baked into the AMI at build time)
+        # DB_PASSWORD=pr0d-2019-winter
+        # DB_HOST=db.internal
+    question: >
+      Which change actually removes the credential from the image?
+    options:
+      - id: a
+        text: "Fetch the password from Secrets Manager at start-up using the instance profile, and delete it from the AMI"
+        correct: true
+        correction: >
+          The instance proves who it is with its role, and the secret is
+          retrieved at start-up rather than shipped. Rotation becomes a change
+          in one place instead of an AMI rebuild, and the credential stops
+          appearing in every snapshot and every copy of the image.
+      - id: b
+        text: "Encrypt the .env file and decrypt it in UserData with a KMS key"
+        correct: false
+        correction: >
+          The ciphertext still travels with the image and the instance can
+          decrypt it, so anyone who can read the image and assume the role has
+          the password. It adds a step without moving the secret out.
+      - id: c
+        text: "Move the password into UserData so it is not in the AMI"
+        correct: false
+        correction: >
+          UserData is readable from the instance metadata service by anything
+          running on the host, and it is visible in the launch template to
+          anyone with describe permissions. It is a worse hiding place than the
+          image.
+      - id: d
+        text: "Rotate the password monthly and keep the current mechanism"
+        correct: false
+        correction: >
+          Rotation with a baked-in secret means an AMI rebuild and a fleet
+          replacement every month, which is why in practice it will not happen.
+          The mechanism is what needs changing.
+
+  - id: build-pipeline
+    kind: build
+    title: Replace the nightly CSV
+    body: >
+      The warehouse needs order events, and so does the new fraud check the
+      business has asked for. Design the pipeline: events leave the
+      application once, both consumers receive every event independently, each
+      consumer has somewhere for messages it cannot process, and a slow
+      consumer does not block a fast one.
+    canvas: event-pipeline
+    target:
+      semantics: fan-out
+      minConsumers: 2
+      requireDlq: true
+      requireBufferBeforeConsumer: true
+
+  - id: cost-shape
+    kind: choice
+    title: What the board will ask
+    body: >
+      Baseline is roughly six application instances; peak is twenty times that
+      for four hours a day. The board wants the cost before approval.
+    options:
+      - id: a
+        text: "Commit to the baseline with a Compute Savings Plan and let Auto Scaling serve the peak on demand"
+        correct: true
+        correction: >
+          Commit to the floor and rent the ceiling. The baseline is continuous
+          and predictable, so it earns the discount; the peak exists for four
+          hours and would be paid for around the clock under any commitment.
+      - id: b
+        text: "Commit to the peak so every instance is discounted"
+        correct: false
+        correction: >
+          You pay the committed amount whether the capacity runs or not, so
+          this buys a discount on twenty hours a day of instances that do not
+          exist.
+      - id: c
+        text: "Run everything on Spot to minimise the bill"
+        correct: false
+        correction: >
+          The web tier is interruption-sensitive and customer-facing. Spot
+          belongs on the fraud-check consumer, which is asynchronous and
+          rerunnable — and the pipeline you just built makes that safe.
+      - id: d
+        text: "Stay on demand until six months of data exists"
+        correct: false
+        correction: >
+          Defensible for a workload whose shape is genuinely unknown, and this
+          one's shape is in the brief: a steady baseline and a predictable
+          four-hour peak. Waiting costs the discount and learns nothing new.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you would hand over
+    body: >
+      The architecture in one file, with the decisions visible rather than
+      implied. Note that the address plan appears first — everything else is
+      placed inside it — and that each tier's egress is a deliberate statement
+      rather than a default.
+    snippet:
+      lang: yaml
+      filename: target-architecture.yaml
+      content: |
+        network:
+          vpc_cidr: 10.40.0.0/16        # non-overlapping with corporate 10.0.0.0/16
+          azs: [eu-west-1a, eu-west-1b]
+          tiers:
+            public:  { egress: internet-gateway, hosts: [alb] }
+            app:     { egress: nat-per-az,       hosts: [asg] }
+            data:    { egress: none,             hosts: [rds-multi-az] }
+
+        application:
+          entry:    { type: alb, port: 443, azs: 2 }
+          compute:  { type: auto-scaling-group, min: 6, max: 120, azs: 2 }
+          database: { engine: postgres, multi_az: true, port: 5432 }
+          secrets:  { source: secrets-manager, fetched: at-startup }
+
+        integration:
+          topic: order-events
+          consumers:
+            - { name: warehouse,   queue: warehouse-orders,  dlq: warehouse-dlq }
+            - { name: fraud-check, queue: fraud-orders,      dlq: fraud-dlq }
+
+        cost:
+          baseline_commitment: compute-savings-plan   # the floor, not the ceiling
+          peak: on-demand

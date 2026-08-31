@@ -1,0 +1,106 @@
+---
+slug: peering-and-transit-gateway
+title: Peering and Transit Gateway
+summary: Why a peering mesh stops scaling at about four VPCs, and what a hub buys beyond the connection count.
+estimatedMinutes: 12
+concepts: [vpc-peering, transit-gateway, route-table]
+---
+
+VPC peering is a one-to-one connection between two VPCs. It is cheap, has no bandwidth limit, and adds no hop.
+
+It also does not scale, for one specific reason.
+
+<Diagram id="tgw-hub-and-spoke" />
+
+## Peering is not transitive
+
+A peered to B, and B peered to C, does **not** give you A to C. Traffic will not route through B, and no route table entry makes it.
+
+That single property is why the connection count grows as `n(n-1)/2`. Five VPCs need ten connections. Ten need forty-five. Each one needs route table entries at both ends, and each one is a thing somebody has to remember exists.
+
+<Callout type="gotcha">
+Peering also cannot be established between VPCs with overlapping CIDRs — the module 3 lesson arriving with consequences. Address planning is what makes connectivity possible at all.
+</Callout>
+
+## What Transit Gateway changes
+
+Each VPC attaches **once**. Routing is controlled centrally through route tables on the gateway itself, and a sixth VPC costs one attachment rather than five.
+
+The part that matters beyond the arithmetic: a Transit Gateway route table can express **which attachments may reach which**. That is how you say "payments may reach shared services, and the sandbox may reach neither" — which is precisely the requirement in the module frame and which a peering mesh expresses only by not creating a connection and hoping nobody adds one.
+
+<Compare
+  columns={['VPC peering', 'Transit Gateway']}
+  rows={[
+    { label: 'Connections for n VPCs', values: ['n(n-1)/2', 'n'] },
+    { label: 'Transitive', values: ['No', 'Yes'] },
+    { label: 'Cost', values: ['No hourly charge; data transfer only', 'Per attachment-hour plus per GB'] },
+    { label: 'Bandwidth', values: ['No limit', 'Up to 50 Gbps per attachment'] },
+    { label: 'Segmentation', values: ['By not connecting', 'By route table, explicitly'] },
+    { label: 'On-premises', values: ['Not directly', 'VPN and Direct Connect attach to it'] },
+    { label: 'Cross-Region', values: ['Yes, directly', 'Via TGW peering'] },
+  ]}
+  chooseWhen={[
+    'Two or three VPCs, no growth planned, and no on-premises network in the picture.',
+    'Four or more, growth expected, on-premises connectivity, or segmentation that must be enforced rather than assumed.',
+  ]}
+/>
+
+<Callout type="cost">
+Transit Gateway is not free: an hourly charge per attachment plus per-GB processing. For two VPCs exchanging a lot of data, peering is meaningfully cheaper. The crossover is usually around four or five VPCs, and arrives sooner if on-premises connectivity is needed at all.
+</Callout>
+
+## Segmentation with route tables
+
+The pattern that makes a Transit Gateway more than a connection reducer:
+
+<Snippet
+  lang="text"
+  filename="segmentation.txt"
+  code={`TGW route tables
+
+  rt-production      associations: prod-app, prod-data
+                     propagations: shared-services, on-prem
+                     → production reaches shared services and on-prem,
+                       and cannot reach sandbox at all
+
+  rt-sandbox         associations: sandbox-a, sandbox-b
+                     propagations: (none)
+                     → sandboxes reach the internet via their own NAT
+                       and nothing else on the network
+
+  rt-shared          associations: shared-services
+                     propagations: prod-app, prod-data, sandbox-a, sandbox-b
+                     → shared services is reachable BY everyone,
+                       which is not the same as reaching everyone
+
+Association decides which table an attachment uses.
+Propagation decides which routes appear in it.
+Those two words are the whole model.`}
+/>
+
+The asymmetry in the last block is the useful part: shared services can be reachable by the sandbox without the sandbox being reachable by anything.
+
+<Callout type="exam">
+"Connect hundreds of VPCs", "simplify a complex peering mesh", "centralise routing" all point at Transit Gateway. "Two VPCs need to communicate" points at peering. "Expose one service without sharing a network" points at PrivateLink, which is the next lesson.
+</Callout>
+
+## Appliances in the path
+
+A Transit Gateway with an inspection VPC lets all inter-VPC traffic pass through a firewall appliance. Traffic routes from the spoke to the gateway, to the inspection VPC, through a Gateway Load Balancer to the appliances, and back.
+
+That is the design the module 3 lesson said routing could not achieve *within* a VPC — because here there is a VPC edge to route across.
+
+<Decision
+  question="Three VPCs are peered in a full mesh. The team is adding four more over the next year, and the new VPCs need to reach an on-premises data centre. What do you recommend?"
+  options={[
+    { id: 'a', text: 'Transit Gateway, migrating the existing peerings onto it' },
+    { id: 'b', text: 'Continue with peering and add a VPN per VPC for on-premises' },
+    { id: 'c', text: 'Peer the new VPCs to one hub VPC and route through it' },
+  ]}
+  answer="a"
+  reveal="(c) is the instinct that leads people to build a Transit Gateway badly by hand — peering is not transitive, so traffic will not route through the hub VPC no matter what you put in the route tables. (b) means twenty-one peerings and seven VPN connections, each with its own configuration and its own chance of drift. (a) is what Transit Gateway is for: seven attachments, one VPN attached once and reachable by whichever spokes you propagate it to, and segmentation expressed in route tables rather than in the absence of a connection."
+/>
+
+## The decision this enables
+
+You can count the connections a design will need in a year, and you can say whether the segmentation it requires is being enforced or merely not-yet-violated.

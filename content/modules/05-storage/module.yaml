@@ -1,0 +1,32 @@
+slug: storage
+number: 5
+title: "Storage"
+frame: >
+  Your data platform holds 400 TB. Nobody has read 380 TB of it in two years,
+  but legal says none of it can be deleted for seven. The nightly job that
+  writes it is IO-bound, and the finance team has just noticed the storage line
+  on the bill.
+estimatedMinutes: 80
+objectives:
+  - Choose between block, file and object storage from the access pattern
+  - Pick an EBS volume type from the IOPS and throughput a workload actually needs
+  - Design an S3 lifecycle policy that tiers data without anyone remembering to
+  - Decide which S3 encryption model a requirement calls for, and who holds the key
+  - Choose a migration path by comparing transfer time against a courier
+domains: [cost, performant, secure]
+concepts:
+  - storage-decision
+  - ebs-volume-type
+  - iops
+  - instance-store
+  - efs
+  - fsx
+  - s3-storage-class
+  - s3-lifecycle
+  - s3-versioning
+  - s3-encryption
+  - s3-access-control
+  - durability
+  - datasync
+  - snow-family
+prerequisites: [fundamentals]

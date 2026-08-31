@@ -1,0 +1,84 @@
+---
+slug: load-balancers
+title: Three load balancers
+summary: What each one is for, why the choice is usually decided by one clause in the requirement, and where TLS gets terminated.
+estimatedMinutes: 12
+concepts: [alb, nlb, gwlb, target-group]
+---
+
+There are three load balancers and they are not competing products. Each operates at a different layer and answers a different question.
+
+<Diagram id="alb-request-path" />
+
+## Which one
+
+<Compare
+  columns={['Application (ALB)', 'Network (NLB)', 'Gateway (GWLB)']}
+  rows={[
+    { label: 'Layer', values: ['7 — HTTP/HTTPS/gRPC', '4 — TCP/UDP/TLS', '3 — IP, transparently'] },
+    { label: 'Routes on', values: ['Host, path, header, method, query, source IP', 'Port and protocol only', 'Nothing — it inserts appliances'] },
+    { label: 'Static IP', values: ['No — a DNS name', 'Yes, one per zone; Elastic IPs supported', 'n/a'] },
+    { label: 'Throughput', values: ['High', 'Extreme — millions of requests per second', 'High'] },
+    { label: 'Latency added', values: ['Milliseconds', 'Microseconds', 'Low'] },
+    { label: 'Preserves source IP', values: ['No — sends X-Forwarded-For', 'Yes', 'Yes'] },
+    { label: 'WAF can attach', values: ['Yes', 'No', 'No'] },
+    { label: 'Typical use', values: ['Web applications, microservice routing', 'Very high throughput, non-HTTP, static IP required', 'Inserting firewall or IDS appliances into the path'] },
+  ]}
+  chooseWhen={[
+    'The traffic is HTTP and you want to route on anything about the request. This is the default.',
+    'The protocol is not HTTP, throughput is extreme, or a client needs a fixed IP address to allow-list.',
+    'A third-party inspection appliance must see traffic transparently, without being a routed hop.',
+  ]}
+/>
+
+<Callout type="exam">
+Three phrases decide this almost every time. "Static IP address" or "allow-list our IP" means NLB. "Route based on URL path" or "host-based routing" means ALB. "Third-party firewall appliance" means Gateway Load Balancer. Everything else is detail.
+</Callout>
+
+## Target groups and the listener rules
+
+An ALB does not send traffic to instances. It sends it to **target groups**, and a target group can contain instances, IP addresses, or a Lambda function.
+
+Listener rules choose the target group. They evaluate in priority order and the first match wins, with a default rule at the end. That is what lets one load balancer serve `api.example.com/v2/*` from one fleet and everything else from another.
+
+<Callout type="gotcha">
+An ALB needs subnets in **at least two Availability Zones** before it will even be created. That is not a recommendation — it is enforced, because a single-zone load balancer would advertise availability it cannot provide.
+</Callout>
+
+## Where TLS ends
+
+<Compare
+  columns={['Terminate at the load balancer', 'Pass through to the target']}
+  rows={[
+    { label: 'Certificate managed by', values: ['ACM, renewed automatically', 'You, on every instance'] },
+    { label: 'Load balancer can route on path', values: ['Yes — it can read the request', 'No — it only sees bytes'] },
+    { label: 'WAF inspection', values: ['Possible', 'Not possible'] },
+    { label: 'Encrypted inside the VPC', values: ['Only if you re-encrypt to the target', 'End to end'] },
+    { label: 'Compliance regimes that require end-to-end', values: ['Needs re-encryption to satisfy', 'Satisfied directly'] },
+  ]}
+  chooseWhen={[
+    'Almost always. ACM handles renewal, and terminating is what makes layer 7 routing and WAF possible.',
+    'A regulation requires the load balancer never to see plaintext — then use an NLB with TLS passthrough.',
+  ]}
+/>
+
+The common middle ground: terminate at the ALB with an ACM certificate, then re-encrypt to the targets with a self-signed certificate. You keep routing and WAF, and nothing crosses the VPC in plaintext.
+
+<Callout type="cost">
+Load balancers bill per hour plus per **LCU** — a composite of new connections, active connections, processed bytes and rule evaluations. A rarely used environment with three load balancers is paying three hourly charges for almost no traffic. Consolidating onto one ALB with host-based rules is a common and easy saving.
+</Callout>
+
+<Decision
+  question="A payment provider will only accept callbacks from IP addresses you register with them in advance. Your service runs behind a load balancer. What do you use?"
+  options={[
+    { id: 'a', text: 'An ALB, and register its DNS name with the provider' },
+    { id: 'b', text: 'An NLB with an Elastic IP in each subnet' },
+    { id: 'c', text: 'An ALB behind CloudFront, and register the CloudFront IP ranges' },
+  ]}
+  answer="b"
+  reveal="(a) fails on a detail that catches people: an ALB has no fixed addresses, its DNS name resolves to addresses that change, and the provider asked for IPs not a hostname. (c) is worse — CloudFront's ranges are large, shared with every other AWS customer, and change. (b) is what NLB's static IP support is for: one Elastic IP per subnet, registered once, stable forever. This is the single most common reason to choose an NLB for HTTP traffic that would otherwise want an ALB."
+/>
+
+## The decision this enables
+
+You can pick a load balancer from one clause in the requirement, and you know the two things that are enforced rather than advised: two zones minimum, and target groups as the routing destination.

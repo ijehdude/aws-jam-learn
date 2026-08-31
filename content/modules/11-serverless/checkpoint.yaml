@@ -1,0 +1,16 @@
+module: serverless
+title: "Serverless Architecture — checkpoint"
+passScore: 70
+items:
+  - srv-fanout-queue-01
+  - srv-async-discard-02
+  - srv-visibility-timeout-03
+  - srv-fifo-group-04
+  - srv-idempotency-05
+  - srv-step-functions-06
+  - srv-api-timeout-07
+  - srv-dlq-alarm-09
+  - srv-iterator-age-11
+  - srv-eventbridge-routing-12
+  - srv-pipeline-order-14
+  - srv-sns-direct-lambda-15

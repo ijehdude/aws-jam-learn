@@ -1,0 +1,105 @@
+---
+slug: federation-and-identity-center
+title: Federation and IAM Identity Center
+summary: Why nobody should have an IAM user, how SAML and OIDC bring existing identities into AWS, and what Identity Center does that raw federation does not.
+estimatedMinutes: 12
+concepts: [federation, identity-center, iam-role, sts-assume-role, organizations]
+---
+
+Your company already knows who its employees are. It has a directory, a joiner-mover-leaver process, and someone who disables accounts on the last day. Creating IAM users duplicates all of that badly.
+
+Federation means AWS trusts that existing answer instead of keeping its own.
+
+## The two protocols
+
+<Compare
+  columns={['SAML 2.0', 'OIDC']}
+  rows={[
+    { label: 'Typical source', values: ['Corporate IdP — Entra ID, Okta, ADFS', 'GitHub Actions, Kubernetes, Google, a mobile app'] },
+    { label: 'Typical subject', values: ['A human at a keyboard', 'A workload or a build job'] },
+    { label: 'AWS side', values: ['SAML identity provider + role', 'OIDC identity provider + role'] },
+    { label: 'STS call', values: ['AssumeRoleWithSAML', 'AssumeRoleWithWebIdentity'] },
+    { label: 'What ends access', values: ['Disabling the user in the directory', 'The token stops being issued'] },
+  ]}
+  chooseWhen={[
+    'People need to sign in, and HR already owns the source of truth for who they are.',
+    'A workload outside AWS needs credentials — a CI pipeline is the case you will meet first.',
+  ]}
+/>
+
+<Callout type="security">
+OIDC federation for CI is the single highest-value change most teams can make. It replaces a long-lived access key sitting in a repository secret with a short session issued only to a specific repository and branch. The trust policy carries the constraint:
+
+`"token.actions.githubusercontent.com:sub": "repo:acme/payments:ref:refs/heads/main"`
+</Callout>
+
+## IAM Identity Center
+
+Raw SAML federation works and leaves you configuring an identity provider and a set of roles **in every account**. With forty accounts that is forty configurations that drift.
+
+IAM Identity Center sits above the organisation and inverts it:
+
+- One connection to your directory, for the whole organisation.
+- **Permission sets** — reusable definitions of access, which Identity Center materialises as roles in each account it assigns them to.
+- One sign-in portal listing every account and role a person can reach.
+- Removal in the directory removes access everywhere, at once.
+
+<Compare
+  columns={['IAM users per account', 'SAML federation per account', 'IAM Identity Center']}
+  rows={[
+    { label: 'Onboarding a person to 40 accounts', values: ['40 users', '40 role assignments', 'One group membership'] },
+    { label: 'Offboarding', values: ['40 deletions, one of which is missed', 'Directory disable — if every account trusts the same IdP', 'Directory disable'] },
+    { label: 'Credential in the wild', values: ['An access key, indefinitely', 'None', 'None'] },
+    { label: 'Consistency across accounts', values: ['None', 'By convention', 'Enforced by permission sets'] },
+    { label: 'Setup cost', values: ['Low, then compounding', 'Moderate, per account', 'Moderate, once'] },
+  ]}
+  chooseWhen={[
+    'Never, for humans. It is the option every organisation is migrating away from.',
+    'A single account, or an organisation that predates Identity Center and has not migrated.',
+    'Any organisation with more than about three accounts and more than about three people.',
+  ]}
+/>
+
+<Callout type="exam">
+"Centrally manage workforce access across multiple AWS accounts" is IAM Identity Center, essentially always. "Grant a workload in another cloud temporary AWS credentials" is OIDC federation. "Let customers of a mobile app sign in" is Amazon Cognito — a different service for a different population.
+</Callout>
+
+## What is left for IAM users
+
+Very little, and it is worth naming so the exceptions do not expand:
+
+- A legacy integration that genuinely cannot assume a role, on a countdown to replacement.
+- An emergency break-glass identity, with MFA, in a sealed envelope, alarmed on use.
+
+The account root user is a third category and the rule is simple: enable MFA, remove any access keys, and never use it again except for the handful of tasks that require it.
+
+<Snippet
+  lang="bash"
+  filename="audit-users.sh"
+  code={`# Anyone with a key older than 90 days is a finding.
+aws iam list-users --query 'Users[].UserName' --output text \\
+| tr '\\t' '\\n' \\
+| while read -r user; do
+    aws iam list-access-keys --user-name "$user" \\
+      --query "AccessKeyMetadata[?Status=='Active'].[UserName,AccessKeyId,CreateDate]" \\
+      --output text
+  done
+
+# Has the root user ever been given keys? The answer should be zero.
+aws iam get-account-summary --query 'SummaryMap.AccountAccessKeysPresent'`}
+/>
+
+<Decision
+  question="A CI pipeline in GitHub Actions deploys to three AWS accounts. It currently uses one IAM user's access keys, stored as a repository secret. What replaces it?"
+  options={[
+    { id: 'a', text: 'IAM Identity Center permission sets for the pipeline' },
+    { id: 'b', text: 'An OIDC identity provider trusting GitHub, with a role per account' },
+    { id: 'c', text: 'One IAM user per account, with keys rotated automatically' },
+  ]}
+  answer="b"
+  reveal="(c) keeps three long-lived credentials in repository secrets and adds rotation machinery to maintain — it manages the symptom. (a) is the right answer for the *people* who work on that pipeline and not for the pipeline itself: Identity Center is a workforce product and expects a human directory behind it. (b) removes the credential entirely — GitHub presents a signed token, the trust policy accepts it only from a named repository and branch, and there is nothing left in the repository to leak."
+/>
+
+## The decision this enables
+
+For any access request you can now ask: **is there already a source of truth for this identity?** If yes — and there usually is — the job is to federate to it, not to duplicate it in IAM.

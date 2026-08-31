@@ -1,0 +1,104 @@
+---
+slug: testing-recovery
+title: Testing recovery
+summary: The difference between a plan and a capability, and how to find out which you have before the day it matters.
+estimatedMinutes: 11
+concepts: [failover-testing, dr-strategy, aws-backup, rpo-rto]
+---
+
+The module frame ends with the important detail: nobody has ever tested it. That single fact means the four-hour recovery objective is a hope rather than a number.
+
+## What untested recovery hides
+
+The things a test finds, reliably, every time:
+
+- **A dependency nobody documented.** A hardcoded endpoint, a certificate in the old Region, a secret that exists only in production.
+- **The restore takes far longer than assumed.** Restoring a 2 TB database is hours, and nobody had measured it.
+- **The runbook references things that no longer exist.** An AMI, an instance type, a person.
+- **Permissions are missing.** The recovery role was never tested because it was never used.
+- **DNS does not move.** The TTL is 3600 and nobody lowered it.
+
+None of these is exotic. All of them are invisible until someone tries.
+
+<Callout type="gotcha">
+"We restore backups regularly" often means "the automated restore-verification job reports success". That verifies the backup is readable. It does not verify the application starts, connects, and serves traffic — which is what the RTO measures.
+</Callout>
+
+## A test ladder
+
+Escalating in cost and confidence:
+
+<Compare
+  columns={['Test', 'Verifies', 'Effort']}
+  rows={[
+    { label: 'Restore a backup to a scratch instance', values: ['The backup is readable and complete', 'Automatable, run weekly'] },
+    { label: 'Restore and run application smoke tests', values: ['The data is usable by the application', 'Automatable, run monthly'] },
+    { label: 'Stand up the DR environment from scratch', values: ['The runbook and the RTO', 'A day, quarterly'] },
+    { label: 'Fail over, serve real traffic, fail back', values: ['Everything, including DNS and dependencies', 'A planned event, annually'] },
+    { label: 'Unannounced game day', values: ['Whether people can do it without preparation', 'A planned event with an unplanned feel'] },
+  ]}
+  chooseWhen={[
+    'Always. It is cheap and catches the most common failure — an unusable backup.',
+    'For anything with a real RTO. Readable is not the same as usable.',
+    'The only way to know the RTO is a number rather than a guess.',
+    'When the business has asked what happens if the Region fails and expects a real answer.',
+  ]}
+/>
+
+## Measure the RTO, do not estimate it
+
+A test produces a number. Write it down, with the date, and compare it with the objective.
+
+<Snippet
+  lang="text"
+  filename="dr-test-record.txt"
+  code={`DR test — 2026-08-14, eu-central-1
+
+  09:00  Declared. Runbook opened.
+  09:04  Blocked: recovery role lacked kms:Decrypt on the DR key.   ← FINDING
+  09:22  Role fixed. Database restore started.
+  10:51  Restore complete. 2.1 TB, 89 minutes.                      ← MEASURED
+  10:58  Application stack deployed from template.
+  11:14  Smoke tests failed: secret not replicated to DR Region.    ← FINDING
+  11:40  Secret created manually. Smoke tests pass.
+  11:52  DNS updated. TTL was 3600, so full cutover at 12:52.       ← FINDING
+  12:52  Serving traffic.
+
+  Measured RTO: 3h 52m against an objective of 4h.
+  Passed — with three findings, any one of which would have
+  failed it if the others had not been present to absorb the time.
+
+  Actions: replicate the KMS grant, replicate secrets to the DR
+  Region, lower the TTL to 60 before any planned failover.`}
+/>
+
+That record is worth more than the plan it tested. It has a measured number, three specific defects and three specific fixes — and it makes next quarter's test faster.
+
+<Callout type="security">
+Lowering a DNS TTL is something you do *before* you need to fail over. During an incident the old TTL is already cached by every resolver, so the change takes a full TTL period to take effect — exactly when you have least time.
+</Callout>
+
+## Fault injection
+
+AWS Fault Injection Service runs controlled experiments: terminate instances, add latency, fail an Availability Zone, throttle an API. It is how you test the smaller failures continuously rather than annually.
+
+The discipline that makes it useful is the same as any experiment: a hypothesis first. "We believe losing one Availability Zone causes no customer-visible errors" is testable, and the interesting outcome is the one where you were wrong.
+
+<Callout type="cost">
+Start experiments in a non-production environment, with a stop condition tied to a CloudWatch alarm so the experiment aborts itself if customer-visible errors appear. Chaos engineering without a stop condition is just an outage you scheduled.
+</Callout>
+
+<Decision
+  question="A team's DR plan documents a four-hour RTO. Their weekly automated job restores the latest backup to a scratch instance and confirms it is readable. Is the RTO verified?"
+  options={[
+    { id: 'a', text: 'No — that verifies the backup, not that the environment can be stood up and serve traffic' },
+    { id: 'b', text: 'Yes — a readable backup is the hard part of recovery' },
+    { id: 'c', text: 'Only if the restore completes within four hours' },
+  ]}
+  answer="a"
+  reveal="(c) is closer than (b) and still measures the wrong thing: the restore is one step of several, and a restore that fits in four hours tells you nothing about the provisioning, the permissions, the secrets or the DNS cutover that follow it. (b) mistakes the cheapest test for the whole one. (a) is right — the weekly job is genuinely valuable and catches unusable backups, and the RTO is only verified by standing the environment up and serving traffic, which is a quarterly exercise rather than a weekly one."
+/>
+
+## The decision this enables
+
+You can tell a disaster recovery plan from a disaster recovery capability by asking one question — when was it last tested, and what was the measured number? — and you know that a readable backup is the beginning of the answer rather than the end.

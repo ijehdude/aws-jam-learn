@@ -1,0 +1,29 @@
+slug: networking-2
+number: 10
+title: "Networking, Part 2"
+frame: >
+  Five VPCs across three accounts, an on-premises data centre, and a new
+  requirement that the payments VPC must reach the shared services VPC but not
+  the sandbox — which currently reaches everything, because someone drew ten
+  peering connections two years ago and nobody has touched them since.
+estimatedMinutes: 85
+objectives:
+  - Choose between peering and Transit Gateway from the number of VPCs and the growth ahead
+  - Decide when a VPC endpoint replaces a NAT gateway, and what that saves
+  - Explain what PrivateLink does that peering cannot
+  - Choose between Direct Connect and a VPN from the requirement, not the brochure
+  - Pick a Route 53 routing policy from the behaviour the requirement describes
+domains: [secure, resilient, cost, performant]
+concepts:
+  - vpc-peering
+  - transit-gateway
+  - gateway-endpoint
+  - interface-endpoint
+  - privatelink
+  - direct-connect
+  - site-to-site-vpn
+  - route53-policy
+  - dns-resolution
+  - route-table
+  - nat-gateway
+prerequisites: [networking-1]

@@ -1,0 +1,16 @@
+module: automation
+title: "Automation — checkpoint"
+passScore: 70
+items:
+  - auto-replacement-01
+  - auto-drift-02
+  - auto-noecho-03
+  - auto-param-vs-secrets-04
+  - auto-session-manager-05
+  - auto-stack-composition-06
+  - auto-rollback-failed-07
+  - auto-env-parity-08
+  - auto-silent-automation-09
+  - auto-deletion-policy-10
+  - auto-change-set-order-15
+  - auto-rebuild-test-18

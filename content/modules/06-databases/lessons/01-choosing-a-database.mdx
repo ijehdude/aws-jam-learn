@@ -1,0 +1,83 @@
+---
+slug: choosing-a-database
+title: Choosing a database
+summary: The query pattern decides, not the data volume — and the question that separates relational from key-value.
+estimatedMinutes: 12
+concepts: [database-decision, rds, dynamodb, redshift]
+---
+
+There is one question that does most of the work here, and it is not "how much data?".
+
+> **Do you know, in advance, every way this data will be queried?**
+
+If yes, and the answers are all key lookups, DynamoDB will be faster and cheaper at any scale. If no — if people will ask questions you have not anticipated, join across entities, filter on arbitrary columns — you want a relational database and you should stop arguing about it.
+
+## The three shapes
+
+<Compare
+  columns={['Relational — RDS, Aurora', 'Key-value — DynamoDB', 'Warehouse — Redshift']}
+  rows={[
+    { label: 'Query model', values: ['SQL, joins, ad hoc', 'Get and query by key', 'SQL over columns, huge scans'] },
+    { label: 'Access pattern known up front', values: ['Not required', 'Required — the key design depends on it', 'Not required'] },
+    { label: 'Scale ceiling', values: ['One writer, vertical', 'Effectively unlimited, if the key is right', 'Petabytes'] },
+    { label: 'Latency', values: ['Milliseconds', 'Single-digit milliseconds, predictable', 'Seconds to minutes'] },
+    { label: 'Transactions', values: ['Full ACID across tables', 'ACID within limits', 'Not the point'] },
+    { label: 'Breaks when', values: ['Write volume exceeds one instance', 'A query arrives that the key does not serve', 'Used for transactional traffic'] },
+  ]}
+  chooseWhen={[
+    'The data is relational and the questions are not all known yet. This is the default.',
+    'Access is by a known key, the volume is large or spiky, and you want no instances to manage.',
+    'Analytical scans over large volumes, separate from the transactional system.',
+  ]}
+/>
+
+<Callout type="gotcha">
+"DynamoDB scales better" is true and incomplete. It scales better *for access patterns you designed the key for*. A DynamoDB table asked a question its key does not serve requires a full table scan — which is slow, expensive, and gets worse as the table grows. That is the opposite of the property you chose it for.
+</Callout>
+
+## The specialised ones
+
+<Compare
+  columns={['Service', 'Data shape', 'Reach for it when']}
+  rows={[
+    { label: 'ElastiCache', values: ['Key-value, in memory', 'The same reads keep hitting the database'] },
+    { label: 'Neptune', values: ['Graph', 'The queries are about relationships — fraud rings, recommendations'] },
+    { label: 'DocumentDB', values: ['Documents', 'An existing MongoDB application is being migrated'] },
+    { label: 'Timestream', values: ['Time series', 'Metrics and IoT telemetry with time-window queries'] },
+    { label: 'OpenSearch', values: ['Inverted index', 'Full-text search and log analytics'] },
+  ]}
+  chooseWhen={[
+    'A general-purpose database is being used badly for a shape that has a purpose-built service.',
+    'And not before — a specialised service is another thing to operate, and most workloads do not need one.',
+  ]}
+/>
+
+<Callout type="exam">
+Question stems telegraph the answer. "Millisecond latency at any scale" is DynamoDB. "Complex joins and existing SQL" is RDS or Aurora. "Analytics over petabytes" is Redshift. "Relationships between entities" is Neptune. "Full-text search" is OpenSearch.
+</Callout>
+
+## Back to the frame
+
+The checkout database is at 90% CPU every evening. Before choosing anything, ask what the CPU is doing:
+
+- **Mostly reads?** A read replica moves them off the writer. Cheapest fix, and it does nothing for availability.
+- **Mostly writes?** A replica will not help — a bigger instance, or Aurora, or sharding.
+- **The same reads over and over?** A cache in front removes them entirely, and is usually cheaper than either.
+- **Long analytical queries from a reporting tool?** Those do not belong on the transactional database at all.
+
+Notice that "Multi-AZ" is on none of those lines. Multi-AZ addresses availability, not load — and that is the most common confusion in this module.
+
+<Decision
+  question="A product catalogue is read constantly by key, written rarely, and must serve 50,000 reads per second at single-digit-millisecond latency. Every query is 'get product by id'. Which database?"
+  options={[
+    { id: 'a', text: 'DynamoDB' },
+    { id: 'b', text: 'Aurora with several read replicas' },
+    { id: 'c', text: 'RDS with ElastiCache in front' },
+  ]}
+  answer="a"
+  reveal="All three would work, which is what makes this a real decision rather than a quiz. (b) and (c) both mean instances to size, patch and scale, and both hit a ceiling that has to be planned for. The tell is 'every query is get by id' — the access pattern is fully known and is a single key lookup, which is precisely the condition under which DynamoDB's constraint costs you nothing and its scaling costs you no thought. Change the question to 'find products matching arbitrary filters' and the answer flips to (b) immediately."
+/>
+
+## The decision this enables
+
+You can now separate two questions people routinely merge: **what shape is the data** and **what is the load doing**. The first chooses a service; the second chooses what to add to it.

@@ -1,0 +1,63 @@
+---
+slug: placement-and-hpc
+title: Placement groups
+summary: Three ways to tell AWS where to put your instances relative to each other, and the availability each one costs or buys.
+estimatedMinutes: 10
+concepts: [placement-group, ec2-family, instance-sizing]
+---
+
+By default AWS places instances wherever there is capacity. A placement group overrides that with an instruction about **proximity** — and every one of them trades availability against something else.
+
+## The three strategies
+
+<Compare
+  columns={['Cluster', 'Spread', 'Partition']}
+  rows={[
+    { label: 'Instruction', values: ['Pack them as close together as possible', 'Keep every instance on separate hardware', 'Group instances into partitions on separate racks'] },
+    { label: 'Buys you', values: ['Lowest latency, highest throughput between nodes', 'No two instances share a failure', 'Rack-level failure isolation at scale'] },
+    { label: 'Costs you', values: ['A single rack failure can take the whole group', 'Nothing, except a hard limit per zone', 'Nothing much'] },
+    { label: 'Spans zones', values: ['No — one zone only', 'Yes', 'Yes'] },
+    { label: 'Size limit', values: ['Bounded by the rack', 'Seven instances per zone', 'Seven partitions per zone, many instances each'] },
+    { label: 'Typical use', values: ['HPC, tightly coupled simulation, low-latency trading', 'A small set of critical, independent servers', 'HDFS, Cassandra, Kafka — replica-aware systems'] },
+  ]}
+  chooseWhen={[
+    'Nodes talk to each other constantly and network latency between them is the bottleneck.',
+    'You have a handful of instances that must never fail together, and seven per zone is enough.',
+    'A distributed data system already understands racks and wants to place replicas across them.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Cluster placement groups reduce availability by design. Packing instances onto adjacent hardware is exactly what you want for MPI latency and exactly what you do not want for a web tier. If a scenario mentions high availability and a cluster placement group in the same sentence, they are in tension.
+</Callout>
+
+## The bandwidth that comes with it
+
+Within a cluster placement group, instances that support it get up to 10 Gbps of single-flow bandwidth between them, against 5 Gbps outside one. For anything that shards a computation across nodes and exchanges intermediate results, that difference is the whole point.
+
+Pair it with **Elastic Fabric Adapter** for genuinely tightly coupled HPC — EFA bypasses the kernel network stack for MPI traffic, which is a bigger win than the raw bandwidth.
+
+<Callout type="cost">
+Instances in a cluster placement group must be launched in the same zone, and if capacity runs out you get `InsufficientInstanceCapacity` rather than placement somewhere else. Launch the whole group in one request so the placement is planned together, and have a fallback zone in the launch template.
+</Callout>
+
+## Spread groups and the seven-instance limit
+
+A spread placement group guarantees each instance sits on distinct underlying hardware. The limit is **seven instances per Availability Zone** — deliberately small, because the guarantee gets expensive to honour.
+
+That makes it a tool for a specific shape: a small number of instances where a shared hardware failure would be an incident. Three domain controllers, a pair of licence servers, five brokers. Not a web fleet.
+
+<Decision
+  question="A team runs a 200-node distributed training job where nodes exchange gradients every few seconds. Which placement strategy?"
+  options={[
+    { id: 'a', text: 'Cluster, in a single Availability Zone' },
+    { id: 'b', text: 'Spread, across three Availability Zones' },
+    { id: 'c', text: 'Partition, with one partition per zone' },
+  ]}
+  answer="a"
+  reveal="(b) fails on the numbers before anything else — spread is capped at seven instances per zone, so 200 nodes is not expressible. (c) would place partitions on separate racks, which is the opposite of what gradient exchange wants. (a) is right, and it is worth naming what it costs: a rack-level failure takes the whole job. That is an acceptable trade for a training run that checkpoints and can be restarted, and it would be a terrible trade for a customer-facing tier. Add an Elastic Fabric Adapter while you are there — for MPI-style traffic the kernel bypass matters more than the extra bandwidth."
+/>
+
+## The decision this enables
+
+Placement groups are only worth reaching for when instance-to-instance behaviour is the constraint. If instances do not talk to each other much, the default placement is already the right answer, and asking for a group only removes options.

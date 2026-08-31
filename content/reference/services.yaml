@@ -1,0 +1,283 @@
+# Service reference source (PRD §F9). Grows with each authored module;
+# /reference/[service] pages are generated from this in Phase 3.
+services:
+  - slug: amazon-vpc
+    name: Amazon VPC
+    oneLiner: A logically isolated virtual network in one Region, where you own the addressing, routing and traffic filtering.
+    chooseWhen:
+      - You need network-level isolation between environments or tenants.
+      - A workload must be unreachable from the public internet but still reach out for patches.
+      - You are extending an on-premises network and must control address ranges to avoid collisions.
+    avoidWhen:
+      - The workload is a fully managed, public-endpoint-only service and no private connectivity is required.
+      - You are reaching for a VPC to solve an authorisation problem that belongs in IAM.
+    concepts: [vpc, subnet, route-table, igw, nat-gateway, nacl, security-group]
+  - slug: aws-iam
+    name: AWS IAM
+    oneLiner: The authorisation layer for every AWS API call — who may do what, to which resource, under which conditions.
+    chooseWhen:
+      - A workload needs credentials, and you would rather it had a role than an access key.
+      - Access must be auditable and revocable without redeploying anything.
+      - Permissions need to differ by tag, source network, or whether MFA was used.
+    avoidWhen:
+      - You are reaching for IAM to solve a network reachability problem that belongs in a route table.
+      - The identity is a customer rather than an employee or a workload — that is Cognito's job.
+    concepts: [iam-principal, iam-role, identity-policy, resource-policy, policy-evaluation, trust-policy]
+  - slug: amazon-ec2
+    name: Amazon EC2
+    oneLiner: Virtual machines you size, patch and own, with the widest hardware catalogue of any AWS compute option.
+    chooseWhen:
+      - The workload needs a specific kernel, licence, or long-running process a function cannot host.
+      - Utilisation is steady enough that a commitment discount pays off.
+      - You need hardware a managed service does not offer — GPUs, huge memory, bare metal.
+    avoidWhen:
+      - Traffic is spiky and mostly idle, where you would be paying for an instance doing nothing.
+      - The only thing you actually want is to run some code on an event.
+    concepts: [ec2-family, instance-sizing, on-demand, spot, placement-group, ami]
+  - slug: aws-lambda
+    name: AWS Lambda
+    oneLiner: Run a function per event with no instance to manage, billed for the milliseconds it actually runs.
+    chooseWhen:
+      - Work arrives as discrete events and finishes well inside the timeout.
+      - Traffic is spiky or near-zero much of the time, so paying per invocation beats paying per hour.
+      - You want the operational surface to be the code and nothing else.
+    avoidWhen:
+      - The job runs longer than the maximum timeout, or needs more memory or local disk than a function can hold.
+      - Cold-start latency is on the critical path and cannot be hidden.
+    concepts: [lambda, compute-decision]
+  - slug: amazon-s3
+    name: Amazon S3
+    oneLiner: Object storage with eleven nines of durability, addressed by key rather than mounted as a filesystem.
+    chooseWhen:
+      - Data is written whole and read whole — images, backups, logs, build artifacts, data-lake files.
+      - You want lifecycle tiering and versioning without running anything.
+      - Many independent readers need the same object over HTTP.
+    avoidWhen:
+      - The workload needs to modify part of a file in place, or expects POSIX semantics.
+      - A database would serve the query pattern better than a scan over objects.
+    concepts: [s3-storage-class, s3-lifecycle, s3-versioning, s3-encryption, s3-access-control, durability]
+  - slug: amazon-ebs
+    name: Amazon EBS
+    oneLiner: Network-attached block volumes for a single instance, with independent lifecycle and snapshots.
+    chooseWhen:
+      - One instance needs a filesystem it can modify in place — a database, a boot volume.
+      - You need provisioned IOPS with a latency guarantee.
+    avoidWhen:
+      - Many instances need to read and write the same files at once — that is EFS.
+      - The data is written once and read many times by HTTP clients — that is S3.
+    concepts: [ebs-volume-type, iops, instance-store]
+  - slug: amazon-efs
+    name: Amazon EFS
+    oneLiner: An elastic NFS filesystem many instances can mount simultaneously, across Availability Zones.
+    chooseWhen:
+      - Several instances or containers must share the same files with POSIX semantics.
+      - Capacity should grow and shrink without anyone resizing a volume.
+    avoidWhen:
+      - A single instance owns the data and needs the lowest possible latency — EBS is faster.
+      - The access pattern is really object storage wearing a filesystem costume.
+    concepts: [efs, storage-decision]
+  - slug: amazon-rds
+    name: Amazon RDS
+    oneLiner: Managed relational databases where AWS runs the engine, the backups and the failover.
+    chooseWhen:
+      - The data is relational and the queries need joins and transactions.
+      - You want automated backups, patching and a Multi-AZ standby without building them.
+    avoidWhen:
+      - The access pattern is a known key lookup at very high scale — DynamoDB will be cheaper and faster.
+      - The workload is analytical scans over billions of rows — that is Redshift.
+    concepts: [rds, multi-az, read-replica, database-decision]
+  - slug: amazon-aurora
+    name: Amazon Aurora
+    oneLiner: A MySQL- and PostgreSQL-compatible engine with a distributed storage layer replicated six ways across three zones.
+    chooseWhen:
+      - You need more read throughput or faster failover than standard RDS gives.
+      - Storage should grow automatically without a maintenance window.
+    avoidWhen:
+      - A small, steady workload where standard RDS is materially cheaper.
+      - You depend on an engine version or extension Aurora does not carry.
+    concepts: [aurora, rds, read-replica]
+  - slug: amazon-dynamodb
+    name: Amazon DynamoDB
+    oneLiner: A managed key-value and document store with predictable latency at any scale, provided the key design is right.
+    chooseWhen:
+      - Access is by a known key, and the throughput requirement is large or very spiky.
+      - You want a database with no instances, no version upgrades and no connection pool.
+    avoidWhen:
+      - Queries are ad hoc, relational, or need joins across entities.
+      - The access pattern is not known in advance — you cannot design the key for it later.
+    concepts: [dynamodb, partition-key, capacity-mode, gsi, lsi]
+  - slug: amazon-cloudwatch
+    name: Amazon CloudWatch
+    oneLiner: Metrics, logs and alarms for AWS services and for your own code, with the actions that react to them.
+    chooseWhen:
+      - You need to know a threshold was crossed and have something happen automatically.
+      - Logs from many sources need one queryable home with retention.
+    avoidWhen:
+      - You need distributed request tracing across services — that is X-Ray.
+      - You need a record of who called which API — that is CloudTrail.
+    concepts: [cloudwatch-metric, cloudwatch-logs, cloudwatch-alarm, observability]
+  - slug: elastic-load-balancing
+    name: Elastic Load Balancing
+    oneLiner: Managed load balancers that spread traffic across healthy targets in multiple zones.
+    chooseWhen:
+      - More than one instance serves the same traffic and something must decide which.
+      - You want health checks to take a failing target out without anyone noticing.
+    avoidWhen:
+      - There is exactly one target and no plan for a second — the balancer is the cost without the benefit.
+      - The clients are inside the VPC and service discovery would serve better than a hop.
+    concepts: [alb, nlb, gwlb, target-group, health-check]
+  - slug: aws-cloudformation
+    name: AWS CloudFormation
+    oneLiner: Declaring infrastructure as a versioned template, so an environment can be rebuilt rather than remembered.
+    chooseWhen:
+      - An environment must exist again — in another account, another Region, or after somebody deletes it.
+      - You want to see what a change would destroy before it happens, through a change set.
+      - Several environments should be identical apart from a parameter file.
+    avoidWhen:
+      - The task is a one-off operational action rather than provisioning — that is a CLI script.
+      - The value changes more often than the infrastructure; put it in Parameter Store instead.
+    concepts: [cloudformation, template-anatomy, change-set, stack-drift, nested-stack, stack-set, iac]
+  - slug: aws-systems-manager
+    name: AWS Systems Manager
+    oneLiner: Operating a fleet through an outbound agent — shell access, patching, configuration — with no inbound ports or key material.
+    chooseWhen:
+      - Engineers need shell access and you would rather not run a bastion or distribute keys.
+      - An auditor asks who accessed an instance and what they did.
+      - You need a compliance report of which instances are missing which patches.
+    avoidWhen:
+      - The protocol is one Session Manager cannot carry and a jump host is genuinely required.
+      - The workload is serverless or fully managed, where there is no fleet to operate.
+    concepts: [systems-manager, session-manager, patch-manager, parameter-store]
+  - slug: amazon-ecs
+    name: Amazon ECS
+    oneLiner: AWS-native container orchestration with a small concept surface and no control plane to run.
+    chooseWhen:
+      - The workload is containerised and Kubernetes is not already the organisation's standard.
+      - You want deep integration with ALB, IAM and CloudWatch without wiring it yourself.
+      - A capacity provider strategy would let most tasks run on Spot.
+    avoidWhen:
+      - The organisation already runs Kubernetes, or needs operators, Helm charts or a service mesh.
+      - Workloads must be portable to another cloud without rewriting the orchestration.
+    concepts: [ecs, task-definition, fargate, sidecar, service-discovery]
+  - slug: amazon-eks
+    name: Amazon EKS
+    oneLiner: Managed Kubernetes, for organisations that need the ecosystem rather than workloads that need a scheduler.
+    chooseWhen:
+      - Kubernetes is already the standard and teams have the skills.
+      - A vendor ships their product as Helm charts and operators.
+      - Manifests must be portable across clouds or to on-premises, as a real requirement.
+    avoidWhen:
+      - A small team wants minimal operational overhead — the control plane charge, upgrade cadence and concept surface are all real.
+      - The workload would run happily on ECS and nothing about the organisation requires Kubernetes.
+    concepts: [eks, container-image, microservice-tradeoff, service-discovery]
+  - slug: aws-transit-gateway
+    name: AWS Transit Gateway
+    oneLiner: A regional hub replacing an n-squared peering mesh with one attachment per VPC, and segmentation expressed in route tables.
+    chooseWhen:
+      - Four or more VPCs need connectivity, or growth is expected.
+      - On-premises connectivity must be shared rather than duplicated per VPC.
+      - Segmentation must be enforced rather than depend on a connection not having been created.
+    avoidWhen:
+      - Two or three VPCs with no growth planned — peering is cheaper and adds no hop.
+      - The requirement is exposing one service rather than connecting networks; that is PrivateLink.
+    concepts: [transit-gateway, vpc-peering, route-table, direct-connect, site-to-site-vpn]
+  - slug: aws-privatelink
+    name: AWS PrivateLink
+    oneLiner: Exposing one service to another VPC or account privately, with no route between the networks and no CIDR constraint.
+    chooseWhen:
+      - A partner or customer needs to call one API and should reach nothing else.
+      - The two VPCs have overlapping CIDRs, which every routed option refuses.
+      - You are the provider in a SaaS relationship with many consumer VPCs.
+    avoidWhen:
+      - Two networks genuinely need broad bidirectional reachability — that is peering or Transit Gateway.
+      - The consumer is not on AWS, where an endpoint service cannot reach them.
+    concepts: [privatelink, interface-endpoint, vpc-peering, transit-gateway]
+  - slug: amazon-sqs
+    name: Amazon SQS
+    oneLiner: A work queue where each message is processed by exactly one consumer, buffering a slow consumer from a fast producer.
+    chooseWhen:
+      - Work must be done once and the producer should not wait for it.
+      - A consumer's failure should build a backlog rather than lose messages.
+      - Ordering per entity is required — that is a FIFO queue with a message group id.
+    avoidWhen:
+      - Several consumers each need a copy of every message; a queue makes them compete.
+      - Consumers must re-read history or read at their own position; that is a stream.
+    concepts: [sqs, sqs-fifo, dlq, idempotency, event-driven]
+  - slug: amazon-sns
+    name: Amazon SNS
+    oneLiner: Publish/subscribe fan-out, turning one publish into a copy for every subscriber.
+    chooseWhen:
+      - Several independent consumers each need every event.
+      - Fan-out must reach very many subscribers at high throughput.
+      - Paired with a queue per consumer, which is the durable shape.
+    avoidWhen:
+      - Routing depends on the event body rather than on a message attribute; that is EventBridge.
+      - Delivering directly to a consumer with no queue, where a sustained outage loses messages.
+    concepts: [sns, sqs, dlq, event-driven]
+  - slug: amazon-eventbridge
+    name: Amazon EventBridge
+    oneLiner: An event bus with content-based routing, and where AWS services publish their own state changes.
+    chooseWhen:
+      - AWS services are the source of the events.
+      - Which consumers care depends on what the event contains.
+      - You want to add a reaction without touching the producer or the existing consumers.
+    avoidWhen:
+      - Simple, very high-throughput fan-out where every subscriber wants everything; SNS is cheaper.
+      - Consumers need replay or their own read position; that is Kinesis.
+    concepts: [eventbridge, sns, sqs, event-driven]
+  - slug: aws-step-functions
+    name: AWS Step Functions
+    oneLiner: A state machine that orchestrates steps, declares its retries, and survives far longer than a function can run.
+    chooseWhen:
+      - A process has several steps with real error paths and compensating actions.
+      - Something must wait — for a human approval, or for a slow external confirmation.
+      - You want a visible execution history per run rather than reconstructing it from logs.
+    avoidWhen:
+      - Two or three steps with trivial error handling, where a state machine is more machinery than the job needs.
+      - The work is continuous compute rather than orchestration punctuated by waiting.
+    concepts: [step-functions, lambda-pattern, idempotency, event-driven]
+  - slug: amazon-kinesis
+    name: Amazon Kinesis Data Streams
+    oneLiner: A replayable, ordered stream where each consumer keeps its own position and history survives being read.
+    chooseWhen:
+      - A consumer with a bug must be able to re-read the last several hours.
+      - Several consumers read the same data at genuinely different speeds.
+      - Ordering per key matters at scale, chosen by partition key.
+    avoidWhen:
+      - Neither replay nor independent positions are required; a queue or topic is simpler and cheaper.
+      - You only want the data in S3, where Firehose does it with no consumer code.
+    concepts: [kinesis, firehose, event-driven, idempotency]
+  - slug: amazon-cloudfront
+    name: Amazon CloudFront
+    oneLiner: A caching CDN that also terminates TLS at the edge and carries the rest of the journey on the AWS backbone.
+    chooseWhen:
+      - Content is cacheable, or the origin bill is dominated by transfer out.
+      - Users are geographically distant, even if nothing is cacheable.
+      - You want WAF, signed URLs or edge functions in front of an origin.
+    avoidWhen:
+      - The protocol is not HTTP — that is Global Accelerator.
+      - A fixed IP address must be allow-listed by a client.
+    concepts: [cloudfront, cache-behaviour, cache-key, oac, waf, edge-compute]
+  - slug: aws-global-accelerator
+    name: AWS Global Accelerator
+    oneLiner: Two static anycast IPs and entry to the AWS backbone at the nearest edge, for any TCP or UDP protocol.
+    chooseWhen:
+      - A customer must allow-list a fixed IP address permanently.
+      - The traffic is not HTTP — game protocols, MQTT, VoIP.
+      - Failover between Regions must be faster than DNS TTLs allow.
+    avoidWhen:
+      - The content is cacheable, where CloudFront avoids the origin entirely and costs less.
+      - You want WAF at the edge, which attaches to CloudFront rather than to an accelerator.
+    concepts: [global-accelerator, cloudfront, edge-location]
+  - slug: aws-backup
+    name: AWS Backup
+    oneLiner: One policy governing backups across many services, with cross-Region copies and a vault that can be locked against everyone.
+    chooseWhen:
+      - Several services need backups under one retention policy and one report.
+      - Backups must survive a compromised account administrator.
+      - New resources should be protected automatically, by tag, rather than by somebody remembering.
+    avoidWhen:
+      - A single service's native mechanism is sufficient and nothing needs centralising.
+      - The requirement is availability rather than recoverability; that is Multi-AZ.
+    concepts: [aws-backup, backup-vault-lock, cross-region-backup, rpo-rto, dr-strategy]
+

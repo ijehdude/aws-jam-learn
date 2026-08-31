@@ -1,0 +1,96 @@
+---
+slug: route53
+title: Route 53 routing policies
+summary: Six policies, and the sentence in the requirement that selects each one.
+estimatedMinutes: 12
+concepts: [route53-policy, dns-resolution]
+---
+
+Route 53 answers "which endpoint should this client use?". Six policies answer it differently, and each maps to a phrase you will find in the requirement.
+
+## The six
+
+<Compare
+  columns={['Policy', 'Chooses by', 'The phrase that selects it']}
+  rows={[
+    { label: 'Simple', values: ['Nothing — one answer', 'One endpoint, no conditions'] },
+    { label: 'Weighted', values: ['A proportion you set', '"Send 10% to the new version"'] },
+    { label: 'Latency', values: ['Lowest measured latency to the client', '"Serve users from the nearest Region"'] },
+    { label: 'Failover', values: ['Primary unless its health check fails', '"Fail over to a static site if the app is down"'] },
+    { label: 'Geolocation', values: ['Where the client is', '"Users in Germany must use the German endpoint"'] },
+    { label: 'Multivalue answer', values: ['Up to eight healthy records, at random', '"Simple load spreading without a load balancer"'] },
+  ]}
+  chooseWhen={[
+    'There is one endpoint and nothing to decide.',
+    'A gradual rollout, a canary, or a deliberate uneven split.',
+    'Performance is the goal and users are geographically spread.',
+    'There is a clear primary and a standby.',
+    'A legal or contractual requirement about where a user is served from.',
+    'You want several answers with health checking, and a load balancer would be overkill.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Latency and geolocation are constantly confused. **Latency** routes to whichever Region measures fastest for that client, which is usually but not always the nearest. **Geolocation** routes on where the client *is*, regardless of speed — which is what a data residency or content licensing requirement needs. If the requirement is legal, it is geolocation.
+</Callout>
+
+## Health checks make routing dynamic
+
+A routing policy without health checks will keep sending traffic to something that is down. Health checks turn failover from a manual DNS change into an automatic one.
+
+Three kinds:
+
+- **Endpoint** — Route 53 probes a URL or address from several locations.
+- **Calculated** — combines other health checks with boolean logic, so "healthy" can mean "at least two of three".
+- **CloudWatch alarm** — treats an alarm state as health, which is how you fail over on a business metric rather than an HTTP 200.
+
+<Callout type="exam">
+DNS failover speed is bounded by the record's TTL, because resolvers cache. A 300-second TTL means up to five minutes of clients still going to the failed endpoint. Lower the TTL *before* you need to fail over, not during.
+</Callout>
+
+## Combining policies
+
+Policies nest through alias records, and that is where real designs live:
+
+<Snippet
+  lang="text"
+  filename="nested-policies.txt"
+  code={`api.example.com
+  └─ GEOLOCATION
+     ├─ Europe          → eu.api.example.com
+     │                     └─ FAILOVER
+     │                        ├─ primary   eu-west-1 ALB   (health checked)
+     │                        └─ secondary eu-central-1 ALB
+     ├─ North America   → us.api.example.com
+     │                     └─ LATENCY between us-east-1 and us-west-2
+     └─ Default (*)     → eu.api.example.com
+
+Geolocation satisfies the residency requirement; failover and latency
+handle availability and performance inside each region.
+
+The Default record is not optional — without it, a client Route 53
+cannot place gets NO answer at all.`}
+/>
+
+That last line catches people: geolocation with no default record means some clients receive nothing rather than something suboptimal.
+
+## Alias records
+
+An alias record points at an AWS resource — an ALB, a CloudFront distribution, an S3 website, another record in the zone.
+
+Two properties make it the default choice over CNAME: alias queries are **free**, and an alias can exist at the **zone apex** where a CNAME cannot. `example.com` pointing at a load balancer requires an alias.
+
+<Decision
+  question="A regulator requires that users in Germany are always served from the Frankfurt Region, even if Ireland would be faster for them. Which routing policy?"
+  options={[
+    { id: 'a', text: 'Geolocation' },
+    { id: 'b', text: 'Latency-based routing' },
+    { id: 'c', text: 'Weighted routing with Frankfurt at 100% for German traffic' },
+  ]}
+  answer="a"
+  reveal="(b) is the trap this pair exists to test: latency routes to whichever Region measures fastest, which for a user in southern Germany could well be Ireland — and the requirement is legal rather than performance-based, so 'usually nearest' is not good enough. (c) misunderstands weighting, which splits traffic by proportion and has no concept of where a client is. (a) routes on the client's location regardless of speed, which is exactly what a residency requirement asks for. Remember the default record for clients Route 53 cannot place."
+/>
+
+## The decision this enables
+
+Given a requirement sentence, you can name the policy — and you know that a legal requirement about location is never solved by a performance-based policy, however close the outcomes usually look.

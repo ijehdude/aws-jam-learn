@@ -1,0 +1,16 @@
+module: backup-recovery
+title: "Backup & Recovery — checkpoint"
+passScore: 70
+items:
+  - dr-corruption-01
+  - dr-strategy-choice-02
+  - dr-untested-03
+  - dr-vault-lock-04
+  - dr-s3-delete-05
+  - dr-rpo-rto-fill-06
+  - dr-strategy-order-07
+  - dr-replication-not-backup-08
+  - dr-restore-endpoint-09
+  - dr-ttl-12
+  - dr-review-15
+  - dr-board-answer-17

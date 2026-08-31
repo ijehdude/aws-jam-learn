@@ -1,0 +1,35 @@
+slug: account-security
+number: 2
+title: "Account Security"
+frame: >
+  A contractor needs read access to one S3 bucket for six weeks. Your options
+  are an IAM user with keys they will email to themselves, a role in your
+  account they assume from theirs, or a bucket policy naming their account
+  directly. One of these is still granting access in 2031.
+estimatedMinutes: 80
+objectives:
+  - Predict whether a request is allowed by walking the policy evaluation order
+  - Choose between an identity-based and a resource-based policy for a given requirement
+  - Write a trust policy that lets exactly the right principal assume a role
+  - Decide when federation and IAM Identity Center replace per-account IAM users
+  - Explain why an SCP can never grant a permission, and design guardrails accordingly
+  - Use permissions boundaries to delegate role creation without allowing escalation
+domains: [secure]
+concepts:
+  - iam-principal
+  - iam-role
+  - identity-policy
+  - resource-policy
+  - policy-evaluation
+  - trust-policy
+  - sts-assume-role
+  - federation
+  - identity-center
+  - organizations
+  - scp
+  - permission-boundary
+  - least-privilege
+  - policy-condition
+  - mfa
+  - access-key
+prerequisites: [fundamentals]

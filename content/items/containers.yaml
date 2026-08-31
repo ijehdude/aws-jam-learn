@@ -1,0 +1,939 @@
+# Module 9 — Containers & Microservices.
+
+- id: cont-platform-choice-01
+  type: tradeoff
+  module: containers
+  domain: cost
+  concepts: [ecs, eks, fargate, compute-decision]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    A team of four runs eight containerised services with modest, spiky traffic
+    and has no platform engineers. Keeping ongoing operational effort low is
+    the priority.
+  options:
+    - id: a
+      text: "ECS on Fargate"
+      correct: true
+      why: >
+        No instances to patch, scale or bin-pack, and billing follows running
+        tasks rather than provisioned capacity — which suits spiky traffic. The
+        density penalty is irrelevant at this size.
+    - id: b
+      text: "EKS with managed node groups"
+      correct: false
+      why: >
+        A control plane charge, an upgrade cadence and a large concept surface
+        for eight services and no platform engineers.
+      constraint_flip: >
+        EKS is right when the *organisation* already runs Kubernetes, or needs
+        its ecosystem — operators, a service mesh, vendor Helm charts.
+    - id: c
+      text: "ECS on EC2 with a Savings Plan"
+      correct: false
+      why: >
+        Cheaper per unit at high steady utilisation, which "modest and spiky"
+        explicitly is not, and it adds a cluster of instances to own.
+      constraint_flip: >
+        ECS on EC2 wins clearly once utilisation is high and steady enough that
+        dense bin packing and Spot capacity repay the operational work.
+    - id: d
+      text: "Lambda functions behind API Gateway"
+      correct: false
+      why: >
+        It would mean rewriting eight containerised services to a function
+        model for reasons the requirement does not state.
+      constraint_flip: >
+        Lambda is right when the services are being written now rather than
+        migrated, and each request is short and independent.
+  explanation: >
+    The question is what already constrains you. Kubernetes already in use
+    means EKS; wanting containers without instances means Fargate; high steady
+    density means ECS on EC2.
+  reference:
+    - label: "AWS Fargate"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html"
+  variants: 3
+
+- id: cont-latest-tag-02
+  type: scenario
+  module: containers
+  domain: resilient
+  concepts: [container-image, ecr]
+  difficulty: medium
+  stem: >
+    A production incident needs rolling back. The task definition references
+    myapp:latest. You redeploy the previous task definition revision. What
+    happens?
+  options:
+    - id: a
+      text: "The same broken image is pulled, because :latest still points at it"
+      correct: true
+      why: >
+        A task definition pins a tag, not code. The rollback appears to succeed
+        — ECS starts new tasks and reports healthy — while running exactly the
+        build you were trying to escape.
+    - id: b
+      text: "The previous code is restored, because the revision is immutable"
+      correct: false
+      why: >
+        The revision is immutable and what it points at is not. The tag moved.
+      constraint_flip: >
+        This is exactly what happens when the task definition references an
+        immutable tag or a digest — which is the fix.
+    - id: c
+      text: "ECS refuses the deployment because the image digest changed"
+      correct: false
+      why: >
+        ECS performs no such check. It pulls whatever the tag resolves to now.
+      constraint_flip: >
+        Enabling *immutable tags* on the ECR repository does create a refusal —
+        at push time rather than deploy time, which is the better place for it.
+    - id: d
+      text: "Tasks fail to start because the old image was garbage collected"
+      correct: false
+      why: >
+        The old image is still there under its digest; nothing referenced it by
+        digest, which is the actual problem.
+      constraint_flip: >
+        Garbage collection genuinely is the failure when an ECR lifecycle
+        policy expires an image a task definition still references — worth
+        checking before setting an aggressive expiry.
+  explanation: >
+    Reference images by immutable tag or digest, and enable immutable tags on
+    the repository so the rule cannot be broken at 2 a.m.
+  reference:
+    - label: "ECR image tag mutability"
+      url: "https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html"
+  variants: 2
+
+- id: cont-secrets-field-03
+  type: mcq
+  module: containers
+  domain: secure
+  concepts: [task-definition, ecs]
+  difficulty: medium
+  stem: >
+    A task definition puts a database password in the container's environment
+    array. What is wrong with that?
+  options:
+    - id: a
+      text: "Environment values are stored in plain text in the task definition, visible to anyone who can describe it"
+      correct: true
+      why: >
+        The secrets field exists for this: it resolves from Secrets Manager or
+        Parameter Store at start-up through the execution role, so the value
+        never appears in the definition or in describe-task-definition output.
+    - id: b
+      text: "Environment variables are not available to the application at runtime"
+      correct: false
+      why: >
+        They are available — that is why the mistake is so easy to make.
+      constraint_flip: >
+        Environment variables are exactly right for non-sensitive
+        configuration: the environment name, a log level, a feature flag.
+    - id: c
+      text: "The password must be base64-encoded first"
+      correct: false
+      why: >
+        Encoding is not encryption and would change nothing about who can read it.
+      constraint_flip: >
+        Encoding does matter for values with characters that would break shell
+        parsing — a formatting concern, not a security one.
+    - id: d
+      text: "Environment variables are limited in length and a password may not fit"
+      correct: false
+      why: >
+        Length is not the issue, and a password would fit comfortably.
+      constraint_flip: >
+        Size limits do bite for genuinely large values — a certificate chain —
+        which is another reason to reference rather than embed.
+  explanation: >
+    environment is stored in the definition; secrets is resolved at start-up.
+    A credential in environment is a finding in any review.
+  reference:
+    - label: "Passing sensitive data to a container"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specifying-sensitive-data.html"
+  variants: 2
+
+- id: cont-start-period-04
+  type: scenario
+  module: containers
+  domain: resilient
+  concepts: [task-definition, ecs, health-check]
+  difficulty: hard
+  stem: >
+    A task restarts repeatedly. Logs show the application starting normally,
+    then the container being killed about 20 seconds in. The container health
+    check polls a local endpoint every 10 seconds with 3 retries. What is wrong?
+  options:
+    - id: a
+      text: "The health check startPeriod is shorter than the application's start-up time"
+      correct: true
+      why: >
+        ECS ignores health check failures during startPeriod. If it is shorter
+        than the real start-up, the container is killed mid-boot in a loop that
+        looks exactly like a crash.
+    - id: b
+      text: "The task has insufficient memory and is being OOM-killed"
+      correct: false
+      why: >
+        Worth ruling out, and it usually leaves an OOM message and a different
+        exit code — and the logs say the application started normally.
+      constraint_flip: >
+        Memory is the right first suspect when the container dies without
+        logging a clean start, or when the exit code is 137.
+    - id: c
+      text: "A security group is blocking the health check"
+      correct: false
+      why: >
+        A container health check runs inside the task over localhost. No
+        security group is involved.
+      constraint_flip: >
+        A security group is exactly the problem for a *load balancer* health
+        check, which arrives from the balancer's network interface and must be
+        allowed on the container port.
+    - id: d
+      text: "The task definition requests more CPU than the cluster can provide"
+      correct: false
+      why: >
+        That would prevent the task being placed at all, not kill it after it
+        started.
+      constraint_flip: >
+        Insufficient cluster capacity is the right diagnosis when tasks sit in
+        PROVISIONING and never start — a placement failure rather than a
+        runtime one.
+  explanation: >
+    Set startPeriod to comfortably exceed the slowest realistic start. It is
+    the container equivalent of an Auto Scaling health check grace period, and
+    it fails the same way when it is too short.
+  reference:
+    - label: "Task definition health check"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html"
+  variants: 2
+
+- id: cont-essential-sidecar-05
+  type: mcq
+  module: containers
+  domain: resilient
+  concepts: [sidecar, task-definition, ecs]
+  difficulty: medium
+  stem: >
+    A task runs an application container and a log-shipping sidecar. The
+    sidecar is marked essential. What is the consequence?
+  options:
+    - id: a
+      text: "If the log shipper crashes, the whole task stops — including the application"
+      correct: true
+      why: >
+        An essential container stopping stops the task. A logging sidecar is
+        exactly the kind of helper that should be allowed to fail without
+        taking the service with it.
+    - id: b
+      text: "The log shipper will be restarted automatically without affecting the app"
+      correct: false
+      why: >
+        That is what essential false gives you. Marked essential, its exit
+        takes the task down.
+      constraint_flip: >
+        This is the correct and desired behaviour once the sidecar is marked
+        non-essential — which is what it should be.
+    - id: c
+      text: "Logs will be buffered until the sidecar returns"
+      correct: false
+      why: >
+        There is no such buffering guarantee, and it does not address the task
+        stopping.
+      constraint_flip: >
+        Buffering is a real property of some log drivers and is worth
+        configuring — a separate concern from the essential flag.
+    - id: d
+      text: "The application container cannot start until the sidecar is healthy"
+      correct: false
+      why: >
+        That is dependsOn with a condition, a different field entirely.
+      constraint_flip: >
+        dependsOn is exactly the right mechanism when a sidecar genuinely must
+        be ready first — a proxy the application connects through at start-up.
+  explanation: >
+    Mark a sidecar essential only when the application genuinely cannot
+    function without it. A proxy the app routes through, yes; a log shipper, no.
+  reference:
+    - label: "Container definitions"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html"
+  variants: 2
+
+- id: cont-discovery-06
+  type: tradeoff
+  module: containers
+  domain: cost
+  concepts: [service-discovery, ecs, alb]
+  difficulty: medium
+  priority: cost
+  stem: >
+    Twelve services call one another inside a cluster. A team proposes an
+    internal Application Load Balancer in front of every service. Cost is the
+    priority.
+  options:
+    - id: a
+      text: "Use ECS Service Connect or Cloud Map instead of a balancer per service"
+      correct: true
+      why: >
+        Twelve balancers means twelve hourly charges plus LCUs, and an extra
+        network hop on every internal call. Service Connect load-balances per
+        request from a sidecar with no balancer at all.
+    - id: b
+      text: "Proceed — an internal ALB per service is the standard pattern"
+      correct: false
+      why: >
+        It is a workable pattern and it is the expensive one, and it adds a hop
+        to every call between services.
+      constraint_flip: >
+        A balancer genuinely is right where something *outside* the cluster
+        needs a stable endpoint — the public entry point, or a partner
+        integration.
+    - id: c
+      text: "Hardcode task IP addresses in each service's configuration"
+      correct: false
+      why: >
+        Task addresses change on every deploy, scale event and health check
+        failure. This breaks immediately.
+      constraint_flip: >
+        A fixed address is fine for something genuinely static — an
+        on-premises endpoint reached over a VPN, which is not a task.
+    - id: d
+      text: "Route all internal traffic through a single shared ALB with host-based rules"
+      correct: false
+      why: >
+        Cheaper than twelve, and it makes one balancer a single point of
+        failure for every internal call and still adds a hop.
+      constraint_flip: >
+        A single shared ALB with host-based rules is a genuinely good
+        consolidation for *external* endpoints, where you want one certificate
+        and one entry point.
+  explanation: >
+    Balancers are for traffic entering the cluster. Between services, Service
+    Connect or Cloud Map is cheaper, has no extra hop, and Service Connect adds
+    per-request balancing and retries.
+  reference:
+    - label: "ECS Service Connect"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-connect.html"
+  variants: 2
+
+- id: cont-fanout-trace-07
+  type: scenario
+  module: containers
+  domain: performant
+  concepts: [xray, observability, microservice-tradeoff]
+  difficulty: hard
+  stem: >
+    A page takes four seconds to load. Every one of the twelve services
+    reports p99 latency under 200 milliseconds. What is the most likely cause?
+  options:
+    - id: a
+      text: "The request makes many sequential calls, each fast, and the total is their sum"
+      correct: true
+      why: >
+        Twenty sequential calls at 180 milliseconds is 3.6 seconds, with every
+        service comfortably inside its p99 and nobody at fault. Per-service
+        metrics cannot see it; a trace shows it immediately.
+    - id: b
+      text: "The services are under-reporting their latency"
+      correct: false
+      why: >
+        Metrics are usually accurate about what they measure. The problem is
+        what they do not measure — the shape of one request across services.
+      constraint_flip: >
+        Under-reporting is worth suspecting when latency is measured *inside*
+        the application and excludes time queued at the connection pool or the
+        load balancer.
+    - id: c
+      text: "The load balancer is adding latency"
+      correct: false
+      why: >
+        A load balancer adds single-digit milliseconds. It cannot account for
+        four seconds.
+      constraint_flip: >
+        The balancer is the right suspect when latency appears only under load
+        and the target response time metric stays flat — that gap is queueing
+        at the balancer.
+    - id: d
+      text: "DNS resolution is slow between services"
+      correct: false
+      why: >
+        Possible in principle and it would show as a gap between spans rather
+        than as uniformly healthy services.
+      constraint_flip: >
+        DNS is a genuine and easily missed cause when a trace shows unexplained
+        gaps *between* spans — one of the classic sources of invisible latency.
+  explanation: >
+    This is the specific limitation of per-service dashboards: they cannot
+    follow one request. Distributed tracing exists for exactly this question,
+    and the first trace usually reveals a fan-out nobody knew about.
+  reference:
+    - label: "AWS X-Ray"
+      url: "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html"
+  variants: 2
+
+- id: cont-distributed-monolith-08
+  type: mcq
+  module: containers
+  domain: resilient
+  concepts: [microservice-tradeoff, service-discovery]
+  difficulty: medium
+  stem: >
+    Twelve services share one database schema and must be deployed together in
+    a fixed order. What is this, and what has it cost?
+  options:
+    - id: a
+      text: "A distributed monolith — every cost of microservices and none of the independence"
+      correct: true
+      why: >
+        Shared schema plus ordered deployment means no service can be released
+        independently, which is the main thing microservices are bought for.
+        The network calls and operational surface remain.
+    - id: b
+      text: "A normal microservice architecture — shared data is expected"
+      correct: false
+      why: >
+        A shared schema is the specific coupling that removes independent
+        deployment, because a migration affects every service at once.
+      constraint_flip: >
+        Shared *read* access to a replica for reporting is a reasonable and
+        common exception — it does not couple deployments.
+    - id: c
+      text: "A service-oriented architecture, which is a different pattern"
+      correct: false
+      why: >
+        Renaming it does not change that deployments are coupled, which is the
+        property that matters.
+      constraint_flip: >
+        The distinction is real when services are coarse-grained and owned by
+        one team by design — there, coupling is a deliberate choice rather than
+        an accident.
+    - id: d
+      text: "A modular monolith, which is a reasonable end state"
+      correct: false
+      why: >
+        A modular monolith is one deployable with internal boundaries — which
+        is genuinely a good end state and is not this.
+      constraint_flip: >
+        A modular monolith is exactly what many of these teams should have
+        built instead: the boundaries without the network between them.
+  explanation: >
+    The test is one question: can you deploy service A without deploying B? If
+    not, they are one service that has been given a network in the middle.
+  reference:
+    - label: "Microservices on AWS"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/microservices-on-aws/microservices-on-aws.html"
+  variants: 2
+
+- id: cont-awsvpc-09
+  type: mcq
+  module: containers
+  domain: secure
+  concepts: [task-definition, ecs, service-discovery]
+  difficulty: medium
+  stem: >
+    Why does awsvpc network mode matter for security in an ECS cluster?
+  options:
+    - id: a
+      text: "Each task gets its own elastic network interface, and therefore its own security group"
+      correct: true
+      why: >
+        Without it, tasks share the host's network and its security group, so
+        per-service isolation is impossible — every task on a host is reachable
+        wherever any of them is.
+    - id: b
+      text: "It encrypts traffic between tasks automatically"
+      correct: false
+      why: >
+        awsvpc changes addressing and isolation, not encryption. Traffic is not
+        encrypted by the network mode.
+      constraint_flip: >
+        Automatic encryption in transit is what a service mesh with mutual TLS
+        provides — a different layer solving a different problem.
+    - id: c
+      text: "It prevents containers from reaching the instance metadata service"
+      correct: false
+      why: >
+        That is the metadata hop limit, a separate setting on the launch
+        template.
+      constraint_flip: >
+        The hop limit is exactly the control for that risk, and the two are
+        usually configured together on an EC2-backed cluster.
+    - id: d
+      text: "It gives each task a public IP address"
+      correct: false
+      why: >
+        A task gets a private address in your subnet. A public address is a
+        separate, optional setting.
+      constraint_flip: >
+        Assigning a public IP is genuinely required for a Fargate task in a
+        public subnet with no NAT — which is a design worth avoiding for
+        anything that does not need to be reachable.
+  explanation: >
+    awsvpc is what makes security group chaining possible between services,
+    exactly as between tiers in module 3. It is mandatory on Fargate and the
+    right choice on EC2 too.
+  reference:
+    - label: "ECS task networking"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-networking.html"
+  variants: 2
+
+- id: cont-deployment-safety-10
+  type: multi
+  module: containers
+  domain: resilient
+  concepts: [ecs, task-definition]
+  difficulty: medium
+  stem: >
+    Select the TWO ECS service settings that most reduce the blast radius of a
+    bad deployment.
+  options:
+    - id: a
+      text: "A deployment circuit breaker with rollback enabled"
+      correct: true
+      why: >
+        A failing deployment reverts itself instead of retrying indefinitely
+        while the healthy old tasks drain away.
+    - id: b
+      text: "minimumHealthyPercent set to 100"
+      correct: true
+      why: >
+        Capacity never drops below the running count during a deployment, so a
+        broken new revision cannot also reduce the service's capacity.
+    - id: c
+      text: "Increasing the desired task count"
+      correct: false
+      why: >
+        More tasks of a broken revision is more broken capacity, not less risk.
+      constraint_flip: >
+        Raising desired count is the right response to a *capacity* problem —
+        the service is healthy and there is simply not enough of it.
+    - id: d
+      text: "Using the latest tag so the newest image is always deployed"
+      correct: false
+      why: >
+        A mutable tag makes rollback impossible, which increases blast radius
+        rather than reducing it.
+      constraint_flip: >
+        A rolling tag is defensible in a development environment where always
+        running the newest build is the point and nothing rolls back.
+    - id: e
+      text: "Disabling the container health check to avoid false restarts"
+      correct: false
+      why: >
+        Without a health check ECS cannot tell a broken task from a working
+        one, so a bad deploy looks successful.
+      constraint_flip: >
+        Loosening a health check is the right move when it is too strict and
+        killing healthy tasks — adjust the thresholds rather than removing it.
+  explanation: >
+    The circuit breaker stops a bad deploy; minimumHealthyPercent stops it
+    taking capacity with it. Together they turn a bad deployment from an
+    incident into a non-event.
+  reference:
+    - label: "ECS deployment circuit breaker"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/deployment-circuit-breaker.html"
+  variants: 2
+
+- id: cont-execution-role-11
+  type: mcq
+  module: containers
+  domain: secure
+  concepts: [task-definition, ecs, ecr]
+  difficulty: medium
+  stem: >
+    What is the difference between an ECS task execution role and a task role?
+  options:
+    - id: a
+      text: "The execution role is used by the agent before start-up; the task role is used by the application at runtime"
+      correct: true
+      why: >
+        The execution role pulls the image, writes logs and retrieves secrets.
+        The task role is what the application's own AWS calls use, and it is
+        where least privilege actually matters.
+    - id: b
+      text: "The execution role is for Fargate and the task role is for EC2"
+      correct: false
+      why: >
+        Both exist on both launch types and do the same jobs on each.
+      constraint_flip: >
+        There is a genuine launch-type difference nearby: on EC2 the container
+        *instance* also has a role, which is a third identity people forget.
+    - id: c
+      text: "They are interchangeable; ECS uses whichever is present"
+      correct: false
+      why: >
+        They are used at different times for different purposes, and merging
+        them means the platform can reach your application's data.
+      constraint_flip: >
+        Using one role for both is a defensible shortcut in a throwaway
+        sandbox, where there is nothing worth separating.
+    - id: d
+      text: "The task role grants permissions to the container instance"
+      correct: false
+      why: >
+        The container instance role is a separate identity again, used by the
+        ECS agent on an EC2-backed cluster.
+      constraint_flip: >
+        The instance role genuinely does need attention on EC2-backed
+        clusters — and with a metadata hop limit of 1 so a task cannot borrow it.
+  explanation: >
+    Two roles, two moments. Give the execution role exactly ECR pull, log
+    writing and the referenced secrets; scope the task role to the
+    application's own resources.
+  reference:
+    - label: "ECS task execution IAM role"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html"
+  variants: 2
+
+- id: cont-split-decision-12
+  type: scenario
+  module: containers
+  domain: performant
+  concepts: [microservice-tradeoff, compute-decision]
+  difficulty: medium
+  stem: >
+    A team of six maintains one application, deploys twice a week without
+    conflict, and finds the codebase manageable. They want microservices for
+    scalability. What do you ask first?
+  options:
+    - id: a
+      text: "Which single component has a scaling profile the rest do not?"
+      correct: true
+      why: >
+        Scalability in a monolith is usually solved by running more copies of
+        it, which is far cheaper than splitting. If exactly one component needs
+        forty times the resources, extract that one and leave the rest.
+    - id: b
+      text: "Which orchestrator will you use?"
+      correct: false
+      why: >
+        That is the last question, not the first, and asking it early makes the
+        split feel decided.
+      constraint_flip: >
+        The orchestrator question becomes the right one once the boundaries are
+        settled and the team is choosing how to run what they have decided to
+        build.
+    - id: c
+      text: "How will you handle distributed transactions?"
+      correct: false
+      why: >
+        A real cost, and it presumes the split is already justified.
+      constraint_flip: >
+        This becomes the critical question once a boundary is proposed that
+        cuts through a transaction — that is exactly where a boundary should
+        not be drawn.
+    - id: d
+      text: "How many services should there be?"
+      correct: false
+      why: >
+        A count is not a design. The successful migrations extract one
+        component rather than drawing twelve up front.
+      constraint_flip: >
+        Counting matters for the operational estimate — each service carries a
+        roughly fixed overhead in pipelines, dashboards and on-call.
+  explanation: >
+    Deployment coupling is the problem microservices solve. This team deploys
+    twice a week without conflict, which is the outcome most migrations are
+    chasing.
+  reference:
+    - label: "Microservices on AWS"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/microservices-on-aws/microservices-on-aws.html"
+  variants: 2
+
+- id: cont-timeout-budget-13
+  type: ordering
+  module: containers
+  domain: resilient
+  concepts: [service-discovery, microservice-tradeoff, observability]
+  difficulty: hard
+  stem: >
+    A request passes through four services. Arrange the timeout budgets from
+    the outermost caller inward, so a slow dependency degrades rather than
+    cascades.
+  constraint_flip: >
+    The order inverts for an asynchronous chain. Where a queue sits between two
+    services, the downstream one is not holding the caller's connection open,
+    so its timeout is bounded by its own processing rather than by a budget
+    handed down. That decoupling is one of the main reasons to put a queue
+    there in the first place.
+  steps:
+    - id: edge
+      text: "The edge or load balancer timeout, largest of all"
+      why: >
+        It bounds how long a client waits in total. Everything below must fit
+        inside it, or the client gives up while work is still in flight.
+    - id: api
+      text: "The API service's own budget, slightly smaller"
+      why: >
+        It must return before the edge gives up, leaving room to render an
+        error rather than being cut off mid-response.
+    - id: downstream
+      text: "Its call to the next service, smaller again"
+      why: >
+        The caller needs headroom to handle a timeout — to fall back, to return
+        a partial result, or to log usefully.
+    - id: leaf
+      text: "The leaf service's database call, smallest"
+      why: >
+        The deepest call must fail fastest, so the failure propagates upward as
+        a handled error rather than as a cascade of expiring connections.
+  explanation: >
+    Timeouts shrink as you go deeper. A call with no timeout inherits its
+    caller's, and eventually the whole chain waits on the slowest hop — which is
+    how one slow dependency becomes a full outage.
+  reference:
+    - label: "Timeouts, retries and backoff with jitter"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/aws-fault-isolation-boundaries/abstract-and-introduction.html"
+  variants: 0
+
+- id: cont-image-size-14
+  type: mcq
+  module: containers
+  domain: performant
+  concepts: [container-image, ecr]
+  difficulty: easy
+  stem: >
+    Why does container image size matter operationally, beyond storage cost?
+  options:
+    - id: a
+      text: "Pull time is part of task start-up, so it delays every scale-out"
+      correct: true
+      why: >
+        A large image is downloaded before the task can start. That lands on
+        the critical path exactly when traffic is rising and you need capacity.
+    - id: b
+      text: "Larger images consume more memory at runtime"
+      correct: false
+      why: >
+        Runtime memory is what the process uses, not the size of the image on
+        disk.
+      constraint_flip: >
+        Image size does affect *disk* on the host, which matters on EC2-backed
+        clusters where a full disk stops new tasks being placed.
+    - id: c
+      text: "ECR charges per pull"
+      correct: false
+      why: >
+        ECR charges for storage and for data transfer out of the Region, not
+        per pull within it.
+      constraint_flip: >
+        Cross-Region or cross-account pulls genuinely do incur transfer
+        charges — which is what ECR replication is for.
+    - id: d
+      text: "Larger images cannot be scanned for vulnerabilities"
+      correct: false
+      why: >
+        Scanning works regardless of size, and a larger image simply has more
+        to find.
+      constraint_flip: >
+        More layers genuinely does mean more findings, which is a real argument
+        for a minimal base image on its own terms.
+  explanation: >
+    Multi-stage builds and a minimal base cut pull time, which cuts scale-out
+    time. It is the same lesson as baking an AMI, applied to containers.
+  reference:
+    - label: "Amazon ECR"
+      url: "https://docs.aws.amazon.com/AmazonECR/latest/userguide/what-is-ecr.html"
+  variants: 2
+
+- id: cont-capacity-provider-15
+  type: tradeoff
+  module: containers
+  domain: cost
+  concepts: [ecs, fargate, spot]
+  difficulty: medium
+  priority: cost
+  stem: >
+    An asynchronous worker service processes a queue. Interruptions cost
+    nothing beyond a retry. Cost is the priority.
+  options:
+    - id: a
+      text: "A capacity provider strategy with a small On-Demand base and the remainder on Fargate Spot"
+      correct: true
+      why: >
+        Queue workers tolerate interruption by definition, so most capacity can
+        take the Spot discount while a small base guarantees the queue is never
+        entirely unattended.
+    - id: b
+      text: "All tasks on Fargate Spot"
+      correct: false
+      why: >
+        Close, and a broad reclamation could leave the queue with no consumers
+        at all until capacity returns.
+      constraint_flip: >
+        All-Spot is right when the work has no deadline whatsoever and a period
+        with zero throughput is genuinely acceptable — an overnight batch that
+        simply finishes later.
+    - id: c
+      text: "All tasks on standard Fargate with a Compute Savings Plan"
+      correct: false
+      why: >
+        A commitment discount on a workload that explicitly tolerates
+        interruption leaves the larger Spot discount unused.
+      constraint_flip: >
+        A Savings Plan is right for the steady, interruption-intolerant part of
+        the estate — the API tier that must always be up.
+    - id: d
+      text: "ECS on EC2 Spot instances with manual capacity management"
+      correct: false
+      why: >
+        A similar discount with a cluster of instances to manage, for a
+        workload that does not need the density.
+      constraint_flip: >
+        EC2 Spot wins when the workload is dense enough that bin packing
+        materially beats per-task allocation — large, uniform workers.
+  explanation: >
+    A capacity provider strategy is the mixed-instances idea applied to tasks:
+    a guaranteed base plus a discounted remainder, so a reclamation degrades
+    throughput rather than removing the service.
+  reference:
+    - label: "ECS capacity providers"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cluster-capacity-providers.html"
+  variants: 2
+
+- id: cont-trace-gap-16
+  type: mcq
+  module: containers
+  domain: performant
+  concepts: [xray, observability]
+  difficulty: hard
+  stem: >
+    A distributed trace shows a 900 millisecond gap between two spans, with no
+    span covering it. What does that usually indicate?
+  options:
+    - id: a
+      text: "Time spent somewhere untraced — a queue, a retry backoff, DNS, or waiting on a connection pool"
+      correct: true
+      why: >
+        A gap is time the trace cannot account for. Connection pool exhaustion
+        and retry backoff are the two most common culprits, and both are
+        invisible in per-service metrics.
+    - id: b
+      text: "The trace is corrupted and should be discarded"
+      correct: false
+      why: >
+        Gaps are normal and informative. Discarding them throws away the most
+        useful finding in the trace.
+      constraint_flip: >
+        A genuinely malformed trace does occur when the trace header is dropped
+        at a hop — but that shows as a *separate* trace, not a gap in one.
+    - id: c
+      text: "The downstream service was slow"
+      correct: false
+      why: >
+        A slow service appears as a long span, not as an absence of one.
+      constraint_flip: >
+        A long span is exactly the right reading when there is one — and then
+        the next step is that service's logs for the same trace id.
+    - id: d
+      text: "Clock skew between the two services"
+      correct: false
+      why: >
+        Skew shifts spans relative to each other and rarely produces a clean
+        900 millisecond hole.
+      constraint_flip: >
+        Skew is a real explanation for spans that appear to start before their
+        parent — a different and equally confusing artifact.
+  explanation: >
+    Three shapes recur in traces: one long span means a slow service, many
+    short spans to the same service means an unintended fan-out, and a gap
+    means untraced time. The third is where the surprises live.
+  reference:
+    - label: "Viewing X-Ray traces"
+      url: "https://docs.aws.amazon.com/xray/latest/devguide/xray-console-traces.html"
+  variants: 2
+
+- id: cont-eks-when-17
+  type: mcq
+  module: containers
+  domain: performant
+  concepts: [eks, ecs, compute-decision]
+  difficulty: medium
+  stem: >
+    Which requirement most clearly points at EKS rather than ECS?
+  options:
+    - id: a
+      text: "A vendor ships their product as a Helm chart with Kubernetes operators"
+      correct: true
+      why: >
+        The ecosystem is what EKS is for. Operators, Helm charts and custom
+        resources have no ECS equivalent, and reimplementing them is a project.
+    - id: b
+      text: "The team wants minimal operational overhead"
+      correct: false
+      why: >
+        EKS has a control plane charge, an upgrade cadence and a large concept
+        surface. Minimal overhead points the other way.
+      constraint_flip: >
+        Minimal overhead points at Fargate — and EKS on Fargate is a real
+        middle ground when Kubernetes APIs are required but nodes are not.
+    - id: c
+      text: "Workloads need GPU instances"
+      correct: false
+      why: >
+        Both ECS on EC2 and EKS support GPU instances. It does not distinguish
+        them.
+      constraint_flip: >
+        GPUs do rule out *Fargate*, which is the distinction being half
+        remembered here.
+    - id: d
+      text: "Services must be reachable from the internet"
+      correct: false
+      why: >
+        Both put a load balancer in front. This is not a differentiator.
+      constraint_flip: >
+        Ingress *configuration* differs meaningfully — Kubernetes Ingress
+        resources versus ECS service load balancer settings — which matters for
+        portability rather than capability.
+  explanation: >
+    EKS is right when the answer is about the organisation or the ecosystem,
+    not the workload. Choosing it because it is what you read about is how
+    small teams acquire a platform team's worth of work.
+  reference:
+    - label: "Amazon EKS"
+      url: "https://docs.aws.amazon.com/eks/latest/userguide/what-is-eks.html"
+  variants: 2
+
+- id: cont-fanout-fill-18
+  type: fill
+  module: containers
+  domain: performant
+  concepts: [xray, observability, microservice-tradeoff]
+  difficulty: medium
+  stem: >
+    A distributed trace shows one page load making forty calls to the same
+    downstream service, one per item in a list. What is this anti-pattern
+    called?
+  unit: problem name
+  constraint_flip: >
+    The same shape is correct when the calls are genuinely independent and
+    issued in parallel — forty concurrent calls finishing in the time of the
+    slowest is a legitimate fan-out. It is the sequential version, in a loop,
+    that is the anti-pattern.
+  answer:
+    accept: ["n+1", "n plus 1", "n+1 query", "n+1 problem", "the n+1 problem"]
+    placeholder: "a short name"
+    nearMisses:
+      - value: "fan-out"
+        why: >
+          Fan-out describes the shape and is not inherently a problem — a
+          parallel fan-out is a legitimate design.
+        constraint_flip: >
+          Fan-out is exactly the right word when the calls are deliberate and
+          concurrent, which is a pattern rather than a fault.
+      - value: "thundering herd"
+        why: >
+          A thundering herd is many clients arriving at once, usually after a
+          cache expiry or a synchronised retry. Different cause, different fix.
+  explanation: >
+    The N+1 problem: one call to get a list, then one per item. It is invisible
+    to per-service metrics because every individual call is fast, and it is the
+    single most common finding in a team's first distributed trace.
+  reference:
+    - label: "AWS X-Ray concepts"
+      url: "https://docs.aws.amazon.com/xray/latest/devguide/xray-concepts.html"
+  variants: 2

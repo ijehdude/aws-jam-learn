@@ -1,0 +1,115 @@
+---
+slug: purchase-options
+title: Purchase options
+summary: On-Demand, Reserved, Savings Plans and Spot — what each commits you to, and how to layer them against a real demand curve.
+estimatedMinutes: 14
+concepts: [on-demand, reserved-instance, savings-plan, spot]
+---
+
+Compute pricing is one decision repeated at four levels of commitment. More commitment, more discount, less flexibility. The skill is knowing which part of your demand curve deserves which.
+
+<Diagram id="ec2-purchase-options" />
+
+## The four options
+
+<Compare
+  columns={['On-Demand', 'Savings Plans', 'Reserved Instances', 'Spot']}
+  rows={[
+    { label: 'Discount', values: ['None — the baseline', 'Up to 72%', 'Up to 72%', 'Up to 90%'] },
+    { label: 'Commitment', values: ['None', '$/hour for 1 or 3 years', 'A configuration for 1 or 3 years', 'None'] },
+    { label: 'Flexibility', values: ['Total', 'Compute plan: any family, Region, even Fargate and Lambda', 'Locked to family and Region', 'Total, until reclaimed'] },
+    { label: 'Interruption', values: ['Never', 'Never', 'Never', 'Two minutes’ notice'] },
+    { label: 'Reserves capacity', values: ['No', 'No', 'Only with a zonal RI', 'No'] },
+    { label: 'Can be sold on', values: ['n/a', 'No', 'Standard RIs, in the Marketplace', 'n/a'] },
+  ]}
+  chooseWhen={[
+    'Load is unpredictable, short-lived, or you are still learning its shape.',
+    'You know roughly what you will spend and want the discount without freezing the architecture.',
+    'The configuration is genuinely fixed for years, or you need a capacity reservation in a specific zone.',
+    'The work can stop and resume — batch, CI, rendering, stateless web behind a queue.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Savings Plans and Reserved Instances are **billing** constructs. Neither reserves capacity. If you need a guarantee that capacity will be available in a specific Availability Zone, that is an On-Demand Capacity Reservation — a separate thing, which can be combined with a Savings Plan for the discount.
+</Callout>
+
+## Savings Plans versus Reserved Instances
+
+For most teams this is now an easy call.
+
+A **Compute Savings Plan** commits you to a dollar amount per hour. It applies automatically across instance families, sizes, Regions, operating systems — and to Fargate and Lambda as well. You can re-architect freely and keep the discount.
+
+A **Reserved Instance** commits you to a configuration. If you later move from `m5` to `m7g`, the discount stops applying and you own a reservation for something you no longer run.
+
+The remaining reasons to choose an RI: you want a **zonal** reservation that actually holds capacity, or you want to be able to sell it in the Marketplace.
+
+<Callout type="cost">
+The most expensive mistake here is not choosing the wrong instrument. It is committing to the **peak** rather than the trough. An unused commitment is money already gone, so size the commitment to what runs at 4 a.m. on a quiet Sunday, then let On-Demand and Spot carry everything above it.
+</Callout>
+
+## Spot, and how to use it without pain
+
+Spot is spare capacity, sold cheap, reclaimed with a two-minute warning. The two-minute warning is the design constraint, and it is workable more often than people expect.
+
+<Snippet
+  lang="bash"
+  filename="spot-handling.sh"
+  code={`# Poll the instance metadata for a reclamation notice, and drain gracefully.
+TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" \\
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+
+while true; do
+  if curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \\
+       http://169.254.169.254/latest/meta-data/spot/instance-action | grep -q terminate
+  then
+    # Two minutes. Stop taking work, finish what is in flight, checkpoint.
+    /usr/local/bin/drain.sh
+    exit 0
+  fi
+  sleep 5
+done`}
+/>
+
+Three habits make Spot reliable:
+
+1. **Diversify.** Ask for several instance types across several zones. Reclamation hits one capacity pool at a time.
+2. **Checkpoint.** Anything longer than a few minutes should be able to resume rather than restart.
+3. **Mix.** An Auto Scaling group can run a base of On-Demand with the rest Spot, so a reclamation event degrades capacity instead of removing it.
+
+<Callout type="exam">
+"Fault-tolerant", "can be interrupted", "flexible start and end times", "batch" — these phrases are all pointing at Spot. "Steady state", "predictable", "runs continuously" point at a commitment. "Unpredictable" or "spiky" point at On-Demand or away from EC2 entirely.
+</Callout>
+
+## Layering them
+
+A realistic fleet uses three at once:
+
+<Snippet
+  lang="text"
+  filename="layers.txt"
+  code={`instances
+  ▲
+  │           ┌────────┐  Spot            batch, CI, async workers
+  │      ┌────┘        └──────┐           reclaimable, diversified
+  │  ┌───┘  On-Demand         └───┐       predictable daily peak
+  │  │                            │
+  ├──┴────────────────────────────┴────   Savings Plan commitment
+  │        what runs at 4 a.m. on a Sunday
+  └──────────────────────────────────────────────────► time`}
+/>
+
+<Decision
+  question="A nightly batch job runs for four hours on 40 instances. It can be restarted from a checkpoint. Which purchase option?"
+  options={[
+    { id: 'a', text: 'Spot, with diversified instance types and checkpointing' },
+    { id: 'b', text: 'Reserved Instances, since the schedule is predictable' },
+    { id: 'c', text: 'On-Demand, because the job must finish before morning' },
+  ]}
+  answer="a"
+  reveal="(b) mistakes predictability for continuity — an RI is billed 24 hours a day whether or not you use it, so reserving for a job that runs four hours means paying for twenty idle ones. (c) is the safe default and leaves roughly 70% on the table for a workload that explicitly says it can restart from a checkpoint. (a) is what Spot is for. Diversify across instance types and zones so a single pool reclamation does not take the whole fleet, and if the deadline is genuinely hard, run a small On-Demand base underneath so progress never stops entirely."
+/>
+
+## The decision this enables
+
+You can look at a demand curve and slice it: commit to the flat part, pay On-Demand for the predictable rise, and put anything interruptible on Spot. That is usually a 40-60% reduction without touching the architecture.

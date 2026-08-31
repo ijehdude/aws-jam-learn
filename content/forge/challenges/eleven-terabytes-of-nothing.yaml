@@ -1,0 +1,242 @@
+id: eleven-terabytes-of-nothing
+title: "Eleven terabytes of nothing"
+domain: cost
+difficulty: easy
+brief: >
+  A bucket holding application logs and customer uploads has grown to 340 TB
+  and costs $7,800 a month in Standard storage. Nobody has ever deleted
+  anything, because nobody is sure what may be deleted. Legal requires seven
+  years of audit logs. Everything else is negotiable. You have the access
+  patterns from S3 Storage Lens.
+timeLimitSeconds: 1200
+concepts: [s3-storage-class, s3-lifecycle, s3-versioning, durability, ebs-volume-type, cost-monitoring, aws-backup]
+modules: [storage, backup-recovery]
+
+tasks:
+  - id: read-the-access
+    prompt: >
+      Storage Lens shows 310 TB with no GET request in over ninety days,
+      arriving steadily at about 1 TB a day. What does that pattern support?
+    points: 10
+    options:
+      - id: a
+        text: "A lifecycle policy transitioning objects by age, since the access pattern is predictable and monotonic — hot when new, cold after a known interval"
+        correct: true
+        why: >
+          Lifecycle transitions are the cheapest possible mechanism when age
+          predicts access, and here it clearly does. There is no per-object
+          monitoring charge and nothing to run.
+      - id: b
+        text: "S3 Intelligent-Tiering, which moves objects automatically based on observed access"
+        correct: false
+        why: >
+          It is the correct tool for *unpredictable* access, and it charges a
+          small monitoring fee per object. When age already predicts access,
+          you are paying for a decision you can make for free.
+        constraint_flip: >
+          Intelligent-Tiering is exactly right for the customer uploads if
+          their access turns out to be irregular — an object that goes cold for
+          a year then gets read daily.
+      - id: c
+        text: "Deleting everything older than ninety days"
+        correct: false
+        why: >
+          Seven years of audit logs are inside that 310 TB. Deletion by age
+          alone deletes the one thing that is not negotiable.
+        constraint_flip: >
+          An expiration rule by age is exactly right for the log prefixes with
+          *no* retention obligation, which is most of them.
+      - id: d
+        text: "Compressing objects before storage"
+        correct: false
+        why: >
+          Worth doing and orthogonal: it reduces the volume in whatever class
+          the object sits in, and does nothing about 310 TB sitting in the most
+          expensive class.
+        constraint_flip: >
+          Compression is the dominant lever when the data is already in a cold
+          class and volume is the only remaining variable.
+    hints:
+      - text: >
+          Predictable access has a cheaper mechanism than adaptive access. Which
+          is this?
+    debrief: >
+      When age predicts access, lifecycle rules beat Intelligent-Tiering. When
+      it does not, the monitoring fee buys you something real.
+
+  - id: the-ladder
+    prompt: >
+      Audit logs must be retrievable within twelve hours and are read perhaps
+      twice a year, for seven years. Which class?
+    points: 15
+    options:
+      - id: a
+        text: "Glacier Flexible Retrieval, transitioned after 90 days"
+        correct: true
+        why: >
+          Its standard retrieval sits comfortably inside twelve hours, and it
+          is roughly a tenth of Standard's price. The retrieval fee is
+          irrelevant at twice a year.
+      - id: b
+        text: "Glacier Deep Archive, for the lowest price"
+        correct: false
+        why: >
+          Its standard retrieval is up to twelve hours and its bulk retrieval up
+          to forty-eight, which leaves no margin against a twelve-hour
+          obligation.
+        constraint_flip: >
+          Deep Archive is the right class the moment the retrieval requirement
+          relaxes to "within two days" — it is roughly a quarter the price
+          again.
+      - id: c
+        text: "Standard-Infrequent Access"
+        correct: false
+        why: >
+          It is built for data read a few times a month with millisecond
+          access, and costs several times Glacier for a retrieval speed nobody
+          asked for.
+        constraint_flip: >
+          Standard-IA is right for the customer uploads that must be served
+          instantly when a customer does ask for them, however rarely.
+      - id: d
+        text: "Glacier Instant Retrieval"
+        correct: false
+        why: >
+          It buys millisecond access at a premium over Flexible Retrieval, for
+          a requirement that explicitly allows twelve hours.
+        constraint_flip: >
+          Instant Retrieval is the right class for archival data with a
+          user-facing read path — medical images, say, rarely accessed but
+          needed immediately when they are.
+    hints:
+      - text: >
+          Twelve hours is the constraint. Find the cheapest class that meets it
+          with margin.
+    debrief: >
+      Pick the cheapest class whose retrieval time meets the requirement with
+      room to spare. Retrieval fees rarely matter at low read rates; missing an
+      SLA always does.
+
+  - id: the-hidden-cost
+    prompt: >
+      Versioning has been on since 2019 and the bucket has never had a
+      noncurrent-version rule. What does that mean?
+    points: 15
+    options:
+      - id: a
+        text: "Every overwrite and delete since 2019 is still stored and billed, likely a large fraction of the 340 TB, and it needs its own lifecycle rule"
+        correct: true
+        why: >
+          Versioning turns a delete into a delete marker and an overwrite into a
+          new version, with every prior version retained and billed at full
+          rate. Noncurrent-version transitions and expirations are separate
+          lifecycle rules that most buckets never get.
+      - id: b
+        text: "Nothing extra — noncurrent versions are billed at a reduced rate"
+        correct: false
+        why: >
+          Noncurrent versions are billed at the full rate of whatever class
+          they occupy. There is no version discount.
+        constraint_flip: >
+          They *do* become cheap once you transition them, which is exactly the
+          rule to write.
+      - id: c
+        text: "The bucket is protected against accidental deletion, which is worth the cost"
+        correct: false
+        why: >
+          The protection is real and the cost is unbounded without an
+          expiration rule. Both can be true, and only one is being managed.
+        constraint_flip: >
+          Indefinite version retention is right where immutability is the
+          requirement — and then Object Lock, not versioning alone, is the
+          control.
+      - id: d
+        text: "Storage Lens already counts noncurrent versions in the 310 TB figure, so it is accounted for"
+        correct: false
+        why: >
+          Whether they are counted is a reporting question. The cost is
+          incurred either way, and no lifecycle rule is acting on it.
+        constraint_flip: >
+          The distinction matters when you are estimating savings — knowing
+          whether your 310 TB figure includes versions changes the projection
+          considerably.
+    hints:
+      - text: >
+          A delete in a versioned bucket does not delete anything. What has
+          been accumulating since 2019?
+    debrief: >
+      Versioning without a noncurrent-version lifecycle rule is an unbounded
+      cost. Write both rules — current and noncurrent — or write neither.
+
+  - id: the-safe-rollout
+    prompt: >
+      How do you apply this without discovering in six months that something
+      important was archived?
+    points: 10
+    options:
+      - id: a
+        text: "Apply rules per prefix, starting with the one with the clearest ownership, and confirm the projected savings and object counts in Storage Lens before extending"
+        correct: true
+        why: >
+          Prefix scoping limits the blast radius of a wrong assumption, and
+          checking the projection before extending catches a rule that matches
+          far more than intended. Transitions are reversible but restoring
+          hundreds of terabytes is neither fast nor free.
+      - id: b
+        text: "Apply the rules bucket-wide with a long transition age, since transitions are reversible"
+        correct: false
+        why: >
+          Restoring from Glacier at scale takes hours and costs real money, and
+          "reversible" does you no good if the discovery happens during an
+          incident.
+        constraint_flip: >
+          Bucket-wide is fine when the bucket has a single purpose and a single
+          owner — a dedicated log bucket, for instance.
+      - id: c
+        text: "Copy everything to a second bucket first, then apply the rules to the original"
+        correct: false
+        why: >
+          It doubles the storage cost of the thing you were asked to make
+          cheaper, for a safety property lifecycle rules already provide.
+        constraint_flip: >
+          A copy is genuinely warranted before a bulk *deletion*, where there is
+          no undo at all.
+      - id: d
+        text: "Enable Object Lock in governance mode before applying any lifecycle rule"
+        correct: false
+        why: >
+          Object Lock prevents deletion, which is not what a transition does,
+          and it would block the expiration rules you also need.
+        constraint_flip: >
+          Object Lock is the right control for the seven-year audit logs
+          specifically — retention that survives an administrator, applied to
+          that prefix alone.
+    hints:
+      - text: >
+          What is the cheapest way to discover that a rule matches more than
+          you thought?
+    debrief: >
+      Scope by prefix, verify the projection, then extend. Transitions are
+      reversible in principle and expensive in practice.
+
+reference:
+  summary: >
+    Age predicts access, so lifecycle rules beat adaptive tiering. Choose the
+    cheapest class that meets the retrieval requirement with margin, write the
+    noncurrent-version rules that versioning has been quietly accumulating
+    against since 2019, and roll out per prefix.
+  decisions:
+    - label: "Mechanism"
+      choice: "Age-based lifecycle transitions — access is predictable, so no monitoring fee is warranted"
+    - label: "Archive class"
+      choice: "Glacier Flexible Retrieval — meets the twelve-hour requirement with margin"
+    - label: "The hidden cost"
+      choice: "Noncurrent versions since 2019, billed at full rate, needing their own rules"
+    - label: "Rollout"
+      choice: "Per prefix, verified against Storage Lens projections before extending"
+
+reference_links:
+  - label: "Managing your storage lifecycle"
+    url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html"
+  - label: "Amazon S3 storage classes"
+    url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html"

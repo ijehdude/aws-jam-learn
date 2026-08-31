@@ -1,0 +1,123 @@
+---
+slug: automation-in-practice
+title: Automation in practice
+summary: What to automate first, what not to automate at all, and how to make an automated fix trustworthy.
+estimatedMinutes: 11
+concepts: [systems-manager, cloudformation, iac, patch-manager]
+---
+
+Automation has a bad failure mode: something changes production, nobody knows why, and the change was correct nineteen times out of twenty. This lesson is about the twentieth.
+
+## What to automate first
+
+Ranked by payback:
+
+1. **Provisioning.** Everything else assumes it. If the environment cannot be rebuilt, nothing downstream can be trusted.
+2. **Patching.** Not because it is exciting, but because the compliance report is a question most estates cannot answer.
+3. **Credential rotation.** The thing that is always overdue.
+4. **Guardrail remediation.** A public bucket closed automatically is better than one closed a week later.
+5. **Runbooks as Automation documents.** The procedure stops depending on whoever wrote it.
+
+Notice what is not on the list: anything requiring judgement. "Scale the fleet when a metric crosses a threshold" is automation. "Decide whether this outage warrants a rollback" is not.
+
+## Three rules for anything that changes production
+
+<Compare
+  columns={['Rule', 'Why', 'What it looks like']}
+  rows={[
+    { label: 'It must announce itself', values: ['A silent change is indistinguishable from a bug', 'Every remediation posts to a channel with what and why'] },
+    { label: 'It must be reversible', values: ['The twentieth time, it is wrong', 'A snapshot first, or a documented undo'] },
+    { label: 'It must be observable', values: ['You need to know it ran, and that it stopped running', 'A metric on executions, alarmed on both zero and a spike'] },
+  ]}
+  chooseWhen={[
+    'Any automation with write access to production. All three, not two.',
+    'Read-only automation — reports, detection, dashboards — needs only the third.',
+  ]}
+/>
+
+<Callout type="security">
+Auto-remediation that fixes silently will eventually fix the wrong thing, and nobody will know why the setting keeps reverting. The fix and the notification are one feature, not two.
+</Callout>
+
+## Detect, then decide, then remediate
+
+The pattern that holds up:
+
+<Snippet
+  lang="yaml"
+  filename="guardrail.yaml"
+  code={`# 1. DETECT — Config evaluates continuously and records the timeline.
+UnrestrictedIngress:
+  Type: AWS::Config::ConfigRule
+  Properties:
+    Source: { Owner: AWS, SourceIdentifier: INCOMING_SSH_DISABLED }
+
+# 2. DECIDE — an EventBridge rule chooses what non-compliance means here.
+#    In production: remediate immediately. In a sandbox: notify only.
+OnNonCompliant:
+  Type: AWS::Events::Rule
+  Properties:
+    EventPattern:
+      source: [aws.config]
+      detail-type: ['Config Rules Compliance Change']
+      detail:
+        newEvaluationResult: { complianceType: [NON_COMPLIANT] }
+    Targets:
+      # 3. REMEDIATE — and 4. ANNOUNCE. Both, always.
+      - { Arn: !Ref RevokeIngressAutomation, Id: fix }
+      - { Arn: !Ref SecurityChannelTopic,    Id: tell-someone }
+
+# 5. OBSERVE — alarm on the automation going quiet as well as going loud.
+#    An auto-remediation that silently stopped working is worse than none,
+#    because everyone believes it is still running.
+RemediationSilent:
+  Type: AWS::CloudWatch::Alarm
+  Properties:
+    MetricName: Invocations
+    Namespace: AWS/Lambda
+    Statistic: Sum
+    Period: 86400
+    EvaluationPeriods: 7
+    Threshold: 0
+    ComparisonOperator: LessThanOrEqualToThreshold
+    TreatMissingData: breaching`}
+/>
+
+That last alarm is the one people leave out. An automation that quietly stopped running is worse than no automation, because the team has stopped watching for the thing it was handling.
+
+## Immutable beats mutable
+
+Given a choice between changing a running instance and replacing it, replace it.
+
+<Compare
+  columns={['Mutable — patch in place', 'Immutable — replace']}
+  rows={[
+    { label: 'State after a year', values: ['Unique per instance, unknowable', 'Identical to the image'] },
+    { label: 'Rollback', values: ['Undo the change, if you can', 'Redeploy the previous image'] },
+    { label: 'Reproducible', values: ['No', 'Yes'] },
+    { label: 'Suits', values: ['Long-lived stateful hosts', 'Anything behind a load balancer'] },
+  ]}
+  chooseWhen={[
+    'A database host or an appliance where replacement is genuinely disruptive.',
+    'Everything stateless. Patch the image, roll the fleet, and configuration drift stops being possible.',
+  ]}
+/>
+
+<Callout type="cost">
+Immutable infrastructure makes instance refresh the deployment mechanism, which means the AMI build pipeline is on the critical path. That is a real cost — and it buys you a fleet where "what is on that host?" has an answer.
+</Callout>
+
+<Decision
+  question="An auto-remediation Lambda closes public S3 buckets. It has not been invoked in three months. What does that tell you?"
+  options={[
+    { id: 'a', text: 'Nothing has been misconfigured — the guardrail is working' },
+    { id: 'b', text: 'Either nothing has been misconfigured, or the automation is broken, and you cannot tell which' },
+    { id: 'c', text: 'The Config rule is misconfigured and should be reviewed' },
+  ]}
+  answer="b"
+  reveal="(a) is the comfortable reading and the whole point of the question: zero invocations is exactly what a working guardrail and a broken one both look like. (c) jumps to a cause without evidence. (b) names the actual problem — the signal is ambiguous — and the fix is to remove the ambiguity: emit a heartbeat metric when the rule evaluates and finds nothing, so silence means broken and a heartbeat means healthy. Alarm on the absence of the heartbeat, not on the absence of remediations."
+/>
+
+## The decision this enables
+
+For anything you are about to automate, you can ask the three questions: does it announce itself, can it be undone, and would you know if it stopped? An automation missing any of the three is a liability wearing the costume of a control.

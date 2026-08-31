@@ -1,0 +1,16 @@
+module: fundamentals
+title: "Architecting Fundamentals — checkpoint"
+passScore: 70
+items:
+  - fund-az-definition-01
+  - fund-service-scope-02
+  - fund-region-choice-03
+  - fund-shared-resp-05
+  - fund-responsibility-order-07
+  - fund-pillar-count-08
+  - fund-pillar-tradeoff-09
+  - fund-iac-drift-11
+  - fund-credential-chain-13
+  - fund-quota-diagnosis-14
+  - fund-review-pass-16
+  - fund-min-az-fill-18

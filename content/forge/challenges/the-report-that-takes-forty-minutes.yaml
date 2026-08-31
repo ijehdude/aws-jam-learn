@@ -1,0 +1,240 @@
+id: the-report-that-takes-forty-minutes
+title: "The report that takes forty minutes"
+domain: performant
+difficulty: medium
+brief: >
+  Finance runs a month-end report against the production PostgreSQL database.
+  It takes forty minutes, and while it runs the checkout API's p99 latency
+  triples. The database team has been asked for a bigger instance. Finance has
+  been asked to run it at night. Neither answer is right, and the month-end
+  window is in nine days.
+timeLimitSeconds: 1200
+concepts: [rds, read-replica, redshift, elasticache, aurora, database-decision, instance-sizing, cloudwatch-metric]
+modules: [databases, monitoring-scaling]
+
+tasks:
+  - id: the-shape
+    prompt: >
+      Before choosing a fix, name what is actually happening.
+    points: 10
+    options:
+      - id: a
+        text: "An analytical workload is competing for the same buffer cache and I/O as the transactional one, so the report evicts the working set the API depends on"
+        correct: true
+        why: >
+          It is not raw CPU: a long analytical scan reads far more pages than
+          fit in memory, evicting the hot rows the API reads constantly. The
+          API's latency rises because its cache hit rate collapses, which is
+          why the effect outlasts any single query.
+      - id: b
+        text: "The report holds locks that block the API's writes"
+        correct: false
+        why: >
+          Read queries in PostgreSQL do not block writers under MVCC. If locks
+          were the mechanism you would see write timeouts rather than uniformly
+          slower reads.
+        constraint_flip: >
+          Lock contention is exactly the right diagnosis when the report runs
+          inside a transaction that takes explicit locks, or on an engine
+          without MVCC — and the symptom would be blocking, not slowness.
+      - id: c
+        text: "The instance is undersized for the combined workload"
+        correct: false
+        why: >
+          Restated as a size problem, it justifies a bigger instance that will
+          be overwhelmed again by next year's report. The defect is that two
+          incompatible workloads share one resource.
+        constraint_flip: >
+          Genuine undersizing is the answer when the transactional workload
+          alone saturates the instance — steady high CPU with no analytical
+          query in sight.
+      - id: d
+        text: "Connection pool exhaustion, since the report holds a connection for forty minutes"
+        correct: false
+        why: >
+          One connection out of a pool of hundreds is not the mechanism, and it
+          would produce connection errors rather than uniform latency.
+        constraint_flip: >
+          It becomes the right explanation if the report were parallelised
+          across dozens of connections, which is how BI tools often behave by
+          default.
+    hints:
+      - text: >
+          Ask what a forty-minute scan does to memory that a millisecond lookup
+          depends on.
+    debrief: >
+      OLTP and OLAP compete for the same cache. Naming the interference
+      correctly is what rules out the bigger-instance answer.
+
+  - id: the-move
+    prompt: >
+      Nine days. What do you do for this month-end?
+    points: 15
+    options:
+      - id: a
+        text: "Point the report at a read replica sized for it, and leave the primary to the API"
+        correct: true
+        why: >
+          It separates the two workloads onto separate memory and I/O within
+          the time available, needs no query rewriting, and the replication lag
+          of seconds is irrelevant to a month-end report.
+      - id: b
+        text: "Move the reporting data into Redshift with a nightly load"
+        correct: false
+        why: >
+            It is very likely the right destination and it is not a nine-day
+            project — schema design, a loading pipeline, and rewriting the
+            report against a different engine.
+        constraint_flip: >
+          Redshift is the correct answer on a three-month horizon, especially
+          once several teams want analytics and the volume outgrows a replica.
+      - id: c
+        text: "Schedule the report for 03:00 when API traffic is low"
+        correct: false
+        why: >
+          It reduces the number of affected customers without fixing anything,
+          and it fails the first time the business needs the report during the
+          day — which is what month-end usually means.
+        constraint_flip: >
+          Off-peak scheduling is a sound answer when the job is genuinely
+          batch, has no interactive consumer, and the system has real quiet
+          hours.
+      - id: d
+        text: "Add ElastiCache in front of the database so the API stops being affected"
+        correct: false
+        why: >
+          The API's queries are not the expensive ones, and caching them does
+          nothing about the report evicting the database's own buffer cache
+          underneath.
+        constraint_flip: >
+          A cache is the right answer when the API itself is read-heavy on a
+          small hot set — which is a different incident with a different
+          symptom.
+    hints:
+      - text: >
+          You have nine days. Which option separates the workloads without
+          rewriting the report?
+    debrief: >
+      A read replica is the fastest legitimate separation of an analytical
+      reader from a transactional primary. Buy the time, then decide the
+      destination properly.
+
+  - id: the-shape-of-later
+    prompt: >
+      Three more teams now want month-end reports. What is the durable answer?
+    points: 15
+    options:
+      - id: a
+        text: "A purpose-built analytics store loaded from the operational database — Redshift for warehouse-shaped queries, or a data lake queried with Athena if the volume is large and the queries sporadic"
+        correct: true
+        why: >
+          Once analytics is a shared requirement rather than one report, it
+          deserves its own store with its own schema, its own scaling and no
+          coupling to the transactional system's availability.
+      - id: b
+        text: "More read replicas, one per reporting team"
+        correct: false
+        why: >
+          It scales the wrong axis: each replica carries the full write load of
+          the primary, stores the whole transactional schema, and still runs
+          analytical queries on a row store.
+        constraint_flip: >
+          Multiple replicas are the right pattern for scaling *read* traffic of
+          the transactional shape — many small lookups from many services.
+      - id: c
+        text: "Aurora with parallel query enabled"
+        correct: false
+        why: >
+          It genuinely helps analytical queries on Aurora and keeps analytics
+          coupled to the operational cluster, which is the coupling you are
+          trying to remove.
+        constraint_flip: >
+          It is a strong intermediate answer when you are already on Aurora and
+          the analytics demand is modest — much cheaper than building a
+          warehouse.
+      - id: d
+        text: "Materialised views on the primary, refreshed hourly"
+        correct: false
+        why: >
+          The refresh runs the same expensive scan on the same instance,
+          hourly instead of monthly. You have made the interference more
+          frequent.
+        constraint_flip: >
+          Materialised views on a *replica* are a genuinely good tool for a
+          handful of well-known aggregations that must be fast.
+    hints:
+      - text: >
+          The requirement changed from "one report" to "analytics". What
+          changes with it?
+    debrief: >
+      One report is a routing problem. Analytics as a capability is an
+      architecture problem, and the answer is a store shaped for the questions.
+
+  - id: the-metric
+    prompt: >
+      What would have shown this before Finance complained?
+    points: 10
+    options:
+      - id: a
+        text: "BufferCacheHitRatio on the instance, correlated with API p99 — the causal chain made visible"
+        correct: true
+        why: >
+          It is the metric that connects the two workloads. A cache hit ratio
+          falling at exactly the moment API latency rises is the evidence that
+          distinguishes interference from coincidence.
+      - id: b
+        text: "CPUUtilization on the database instance"
+        correct: false
+        why: >
+          An I/O-bound analytical scan can run at modest CPU while destroying
+          the cache, so CPU may barely move.
+        constraint_flip: >
+          CPU is the right primary metric for a compute-bound workload — heavy
+          sorting, complex joins entirely in memory.
+      - id: c
+        text: "DatabaseConnections"
+        correct: false
+        why: >
+          The report uses one connection. The count says nothing about what
+          that connection is doing.
+        constraint_flip: >
+          Connection count is exactly the metric for a pooling problem or an
+          application leaking connections.
+      - id: d
+        text: "Performance Insights top SQL by total time"
+        correct: false
+        why: >
+          It identifies the expensive query, which was never in doubt, and does
+          not explain why the *other* queries slowed down.
+        constraint_flip: >
+          It is the right first tool when you do not yet know which query is
+          expensive — the identification step rather than the causation one.
+    hints:
+      - text: >
+          You want the metric that links the slow report to the fast queries it
+          slowed down.
+    debrief: >
+      Watch the cache hit ratio next to the latency you care about.
+      Interference shows up as one falling while the other rises.
+
+reference:
+  summary: >
+    An analytical query on a transactional instance evicts the working set the
+    API depends on. Separate the reader now with a replica, move analytics to a
+    store shaped for it when the requirement generalises, and watch the buffer
+    cache hit ratio.
+  decisions:
+    - label: "Diagnosis"
+      choice: "Cache and I/O interference between an analytical scan and the transactional working set"
+    - label: "The nine-day fix"
+      choice: "Read replica dedicated to reporting"
+    - label: "The durable answer"
+      choice: "Purpose-built analytics store (Redshift, or a lake with Athena) loaded from the operational database"
+    - label: "The metric"
+      choice: "BufferCacheHitRatio correlated with API p99"
+
+reference_links:
+  - label: "Working with read replicas"
+    url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html"
+  - label: "Amazon Redshift system overview"
+    url: "https://docs.aws.amazon.com/redshift/latest/dg/c_high_level_system_architecture.html"

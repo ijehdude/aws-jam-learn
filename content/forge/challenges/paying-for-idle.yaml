@@ -1,0 +1,234 @@
+id: paying-for-idle
+title: "Paying for idle"
+domain: cost
+difficulty: medium
+brief: >
+  Finance wants thirty percent off the compute bill by the end of the quarter,
+  without an availability incident. You have 140 on-demand instances: a steady
+  web tier, a batch pipeline that runs for six hours each night, and a dozen
+  development environments that nobody switches off. There are no existing
+  commitments.
+timeLimitSeconds: 1500
+concepts: [on-demand, reserved-instance, savings-plan, spot, auto-scaling, instance-sizing, burstable, cost-monitoring]
+modules: [compute, monitoring-scaling]
+
+tasks:
+  - id: first-cut
+    prompt: >
+      Which of these do you do first, before any purchasing decision?
+    points: 10
+    options:
+      - id: a
+        text: "Switch off what is not being used — schedule the development environments to stop outside working hours"
+        correct: true
+        why: >
+          A commitment on an instance nobody uses buys a discount on waste. Idle
+          development environments running nights and weekends are typically
+          sixty to seventy percent idle time, and stopping them is a pure
+          saving with no availability risk.
+      - id: b
+        text: "Buy a three-year Savings Plan covering the current spend"
+        correct: false
+        why: >
+          Committing before rightsizing locks in today's shape for three years,
+          including the waste you are about to remove.
+        constraint_flip: >
+          Committing first is defensible when the fleet is already right-sized
+          and stable, and the only remaining lever is the discount.
+      - id: c
+        text: "Move the web tier to Spot instances"
+        correct: false
+        why: >
+          Spot on a steady, interruption-sensitive tier trades the availability
+          you were told not to risk for a discount you can get more safely.
+        constraint_flip: >
+          Spot is exactly right for the *batch* tier, which is interruptible and
+          rerunnable — a later task in this challenge.
+      - id: d
+        text: "Rightsize every instance down one size"
+        correct: false
+        why: >
+          A blanket downsize is a change to every workload's performance
+          profile at once, which is how a cost programme causes an incident.
+        constraint_flip: >
+          Rightsizing targeted at instances with documented low utilisation is
+          the correct second step — evidence-driven rather than uniform.
+    hints:
+      - text: >
+          Order the levers by risk. One of them has none.
+    debrief: >
+      Eliminate, then rightsize, then commit. Buying a discount on unnecessary
+      capacity is the most common way cost programmes underdeliver.
+
+  - id: the-batch
+    prompt: >
+      The nightly batch runs six hours on forty instances and can be restarted
+      from a checkpoint. What is it worth running on?
+    points: 15
+    options:
+      - id: a
+        text: "Spot, with capacity spread across several instance types and AZs, and checkpointing so an interruption costs minutes"
+        correct: true
+        why: >
+          Spot is the right price for interruptible work, and diversification
+          across pools is what makes it reliable in practice. Checkpointing
+          converts an interruption from a lost run into a lost few minutes.
+      - id: b
+        text: "On-demand, since the batch is business-critical and cannot fail"
+        correct: false
+        why: >
+          It conflates critical with uninterruptible. Work that restarts from a
+          checkpoint tolerates interruption by construction, whatever its
+          business importance.
+        constraint_flip: >
+          On-demand is right for a batch job with a hard completion deadline and
+          no checkpointing, where a late restart misses the window.
+      - id: c
+        text: "Reserved Instances, since the schedule is predictable"
+        correct: false
+        why: >
+          Standard Reserved Instances and Savings Plans bill for every hour of
+          the term, not the six you use. You would pay a discounted rate for
+          twenty-four hours a day.
+        constraint_flip: >
+          A commitment is right for the *web* tier's always-on baseline, where
+          the hours really are continuous.
+      - id: d
+        text: "Fargate, so there is no instance to pay for between runs"
+        correct: false
+        why: >
+          It removes the idle cost and prices compute at a premium per
+          vCPU-hour, which is the wrong trade for forty instances running six
+          hours at full utilisation.
+        constraint_flip: >
+          Fargate wins for short, bursty, unpredictable work where the idle
+          time dominates and the per-hour premium never accumulates.
+    hints:
+      - text: >
+          The word "checkpoint" in the brief is doing a lot of work. What does
+          it make acceptable?
+    debrief: >
+      Match the purchase option to the workload's tolerance, not to its
+      importance. Interruptible plus checkpointed equals Spot.
+
+  - id: the-commitment
+    prompt: >
+      The web tier has a stable baseline of thirty instances and scales to
+      seventy at peak. What do you commit to?
+    points: 15
+    options:
+      - id: a
+        text: "A Compute Savings Plan covering the baseline, leaving the peak on demand"
+        correct: true
+        why: >
+          Commit to the floor, not the ceiling. A Compute Savings Plan gives
+          the deepest flexible discount and applies across instance families,
+          sizes and Regions, so it survives the rightsizing you are also doing.
+      - id: b
+        text: "An EC2 Instance Savings Plan on the current instance family, covering the baseline"
+        correct: false
+        why: >
+          It discounts more deeply and pins you to one family in one Region,
+          which conflicts with the rightsizing work in flight.
+        constraint_flip: >
+          It is the better buy once the fleet's shape has settled and you are
+          confident the family will not change for the term.
+      - id: c
+        text: "A Savings Plan covering the peak of seventy, so everything is discounted"
+        correct: false
+        why: >
+          You pay the committed amount whether or not you use it. Committing to
+          the peak means paying for forty instances that exist for two hours a
+          day.
+        constraint_flip: >
+          Committing near the peak is right for a fleet whose "peak" is nearly
+          continuous — a load profile that is flat within ten percent.
+      - id: d
+        text: "Standard Reserved Instances for the baseline, sold on the marketplace if the shape changes"
+        correct: false
+        why: >
+          The marketplace exit is real and slow and lossy, and RIs offer no
+          advantage over Savings Plans for this case.
+        constraint_flip: >
+          Standard RIs still win in one specific situation: when you need a
+          *capacity reservation* in a particular AZ, which Savings Plans do not
+          provide.
+    hints:
+      - text: >
+          Two numbers, thirty and seventy. Commitments are priced against the
+          one you are certain of.
+    debrief: >
+      Commit to the baseline with the most flexible instrument you can accept.
+      Flexibility is worth a few percent of discount when the fleet is
+      changing.
+
+  - id: the-guardrail
+    prompt: >
+      You reach thirty percent. What keeps it there after the programme ends?
+    points: 15
+    options:
+      - id: a
+        text: "Cost anomaly detection plus a monthly report of unattached and idle resources, both routed to the owning team rather than to finance"
+        correct: true
+        why: >
+          Savings decay because new waste appears, not because old waste
+          returns. Routing the signal to the team that created it is what makes
+          it act on it — finance can only escalate.
+      - id: b
+        text: "A hard budget limit that stops resources when exceeded"
+        correct: false
+        why: >
+          Stopping production resources to protect a budget is an availability
+          incident chosen deliberately, which is the one thing you were told to
+          avoid.
+        constraint_flip: >
+          Hard stops are entirely right in a sandbox or training account, where
+          the whole point is that nothing there matters.
+      - id: c
+        text: "Quarterly rightsizing reviews driven by the Compute Optimizer report"
+        correct: false
+        why: >
+          Useful and slow: a quarter of drift accumulates before anyone looks,
+          and it addresses sizing rather than the idle resources that dominated
+          here.
+        constraint_flip: >
+          Quarterly is the right cadence for the *commitment* review, where
+          decisions are made in year-long units anyway.
+      - id: d
+        text: "Requiring finance approval for new instance launches"
+        correct: false
+        why: >
+          It puts a cost control in the path of every deployment, which slows
+          delivery and gets routed around by teams who learn to launch
+          something cheaper-looking.
+        constraint_flip: >
+          Approval gates make sense for the genuinely large and irreversible —
+          a Direct Connect circuit, a three-year commitment.
+    hints:
+      - text: >
+          Ask who can actually fix a wasteful resource, and make sure the alert
+          reaches them.
+    debrief: >
+      Cost control persists when the feedback reaches the person who can act.
+      Anything routed only to finance becomes a report nobody reads.
+
+reference:
+  summary: >
+    Eliminate idle, match purchase options to interruption tolerance, commit to
+    the baseline with the most flexible instrument, and route the ongoing
+    signal to the teams that create the spend.
+  decisions:
+    - label: "First move"
+      choice: "Schedule development environments off — zero-risk elimination before any commitment"
+    - label: "Batch tier"
+      choice: "Spot, diversified across pools, with checkpointing"
+    - label: "Web tier"
+      choice: "Compute Savings Plan on the baseline; peak stays on demand"
+    - label: "Sustaining it"
+      choice: "Anomaly detection and idle-resource reports routed to owning teams"
+
+reference_links:
+  - label: "Savings Plans overview"
+    url: "https://docs.aws.amazon.com/savingsplans/latest/userguide/what-is-savings-plans.html"
+  - label: "Spot Instance best practices"
+    url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-best-practices.html"

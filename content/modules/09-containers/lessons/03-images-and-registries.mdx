@@ -1,0 +1,114 @@
+---
+slug: images-and-registries
+title: Images and registries
+summary: Why the image is the artifact, what ECR adds over a bucket of tarballs, and the tag that ruins a rollback.
+estimatedMinutes: 11
+concepts: [container-image, ecr, iac]
+---
+
+A container image is an immutable artifact: application, dependencies, runtime, all resolved and frozen. Built once, promoted between environments, never rebuilt. That is the property everything else depends on.
+
+## The tag problem
+
+`latest` is the single most common cause of an unrepeatable deployment.
+
+<Compare
+  columns={['Tag by :latest', 'Tag by digest or immutable version']}
+  rows={[
+    { label: 'What is deployed', values: ['Whatever was pushed most recently', 'Exactly what was tested'] },
+    { label: 'Rollback', values: ['Redeploys the same broken thing', 'Redeploys the previous digest'] },
+    { label: 'Two tasks starting minutes apart', values: ['May run different code', 'Identical'] },
+    { label: 'Reproducing an incident', values: ['Impossible after the next push', 'The digest is in the task definition'] },
+  ]}
+  chooseWhen={[
+    'Never, in anything that reaches an environment you care about.',
+    'Always. Immutable tags in ECR make the mistake impossible rather than discouraged.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Enable **immutable tags** on the repository. It rejects a push that would overwrite an existing tag, which turns a policy everyone agrees with into a rule nobody can break at 2 a.m.
+</Callout>
+
+## What ECR adds
+
+- **Scanning.** Basic scanning on push against a CVE database; enhanced scanning via Inspector, continuously, including the operating system layers.
+- **Lifecycle policies.** Untagged images and old versions expire automatically. Without one, a busy repository grows indefinitely and is billed for it.
+- **Immutable tags.** As above.
+- **Cross-account and cross-Region replication**, so a deployment does not pull across the internet from another account.
+
+<Snippet
+  lang="json"
+  filename="ecr-lifecycle.json"
+  code={`{
+  "rules": [
+    {
+      "rulePriority": 1,
+      "description": "Untagged images are build debris",
+      "selection": {
+        "tagStatus": "untagged",
+        "countType": "sinceImagePushed",
+        "countUnit": "days",
+        "countNumber": 7
+      },
+      "action": { "type": "expire" }
+    },
+    {
+      "rulePriority": 2,
+      "description": "Keep the last 30 releases — enough to roll back a long way",
+      "selection": {
+        "tagStatus": "tagged",
+        "tagPrefixList": ["v"],
+        "countType": "imageCountMoreThan",
+        "countNumber": 30
+      },
+      "action": { "type": "expire" }
+    }
+  ]
+}`}
+/>
+
+## Build small, and build in layers
+
+Image size affects pull time, which affects how fast a task starts, which affects how fast you can scale.
+
+Two habits do most of the work:
+
+- **Multi-stage builds.** Compile in a build stage, copy only the artifact into a minimal runtime stage. The compiler does not ship to production.
+- **Order layers by change frequency.** Dependencies before application code, so a code change reuses the dependency layer instead of re-downloading everything.
+
+<Callout type="security">
+Scanning tells you about known vulnerabilities in what you shipped. It does not tell you whether the image runs as root, mounts the Docker socket, or carries a shell it does not need. Run as a non-root user, and prefer a distroless or minimal base — most of the attack surface in a container image is software nobody chose to include.
+</Callout>
+
+## Where the pull credentials come from
+
+The task execution role pulls the image; the task role is what the application uses at runtime. Two different roles, and conflating them is a common over-grant.
+
+<Compare
+  columns={['Task execution role', 'Task role']}
+  rows={[
+    { label: 'Used by', values: ['The ECS agent, before the container starts', 'Your application, while it runs'] },
+    { label: 'Needs', values: ['ECR pull, CloudWatch Logs, secret retrieval', 'Whatever the app calls — S3, DynamoDB, SQS'] },
+    { label: 'If over-granted', values: ['The platform can reach your data', 'The app can reach more than it should'] },
+  ]}
+  chooseWhen={[
+    'Give it exactly ECR pull, log writing and the specific secrets the task definition references.',
+    'Scope it to the application’s own resources — this is where least privilege actually matters.',
+  ]}
+/>
+
+<Decision
+  question="A production incident needs rolling back. The task definition references myapp:latest. What happens when you redeploy the previous task definition revision?"
+  options={[
+    { id: 'a', text: 'The previous code is restored' },
+    { id: 'b', text: 'The same broken image is pulled, because :latest still points at it' },
+    { id: 'c', text: 'ECS refuses the deployment because the digest changed' },
+  ]}
+  answer="b"
+  reveal="This is exactly why `latest` is dangerous, and the trap is that the rollback *appears* to work — ECS starts new tasks and reports success. (a) assumes the task definition pins the code, but it pins a tag, and the tag now points at the broken build. (c) would be a useful safety net and is not what happens. The fix is to reference an immutable tag or a digest, so a task definition revision genuinely identifies the code. Enable immutable tags on the repository so this cannot recur."
+/>
+
+## The decision this enables
+
+Given an image reference you can say whether a rollback would actually roll anything back — and if the answer is no, you know the one-line change that fixes it permanently.

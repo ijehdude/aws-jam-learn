@@ -1,0 +1,97 @@
+---
+slug: service-discovery
+title: Service discovery
+summary: How one service finds another when addresses change constantly, and the three mechanisms worth knowing.
+estimatedMinutes: 11
+concepts: [service-discovery, ecs, alb, sidecar]
+---
+
+In a container platform, addresses are ephemeral by design. A task is replaced on every deploy, every scale event and every health check failure, and it comes back with a different IP.
+
+So "how does the checkout service reach the pricing service?" is a real architectural question, and hardcoding an address is not an answer to it.
+
+## The three mechanisms
+
+<Compare
+  columns={['Internal load balancer', 'Cloud Map (DNS)', 'Service Connect / mesh']}
+  rows={[
+    { label: 'How the caller finds it', values: ['One stable DNS name for the balancer', 'A DNS name resolving to task IPs', 'A local proxy in the task'] },
+    { label: 'Load balancing', values: ['At the balancer', 'By DNS round-robin — crude', 'Per request, in the proxy'] },
+    { label: 'Health awareness', values: ['Target group health checks', 'Registration is removed on failure', 'Continuous, with outlier ejection'] },
+    { label: 'Extra hop', values: ['Yes', 'No — caller connects directly', 'A local proxy, sub-millisecond'] },
+    { label: 'Cost', values: ['A load balancer per service', 'Cloud Map namespace, cheap', 'Included in ECS, or mesh overhead'] },
+    { label: 'Retries, timeouts, circuit breaking', values: ['No', 'No', 'Yes'] },
+  ]}
+  chooseWhen={[
+    'A small number of services, or the caller is outside the cluster and needs a stable endpoint.',
+    'Many services and simple needs — cheap, and no balancer per service.',
+    'You need per-request balancing, retries and timeouts without writing them into every client.',
+  ]}
+/>
+
+<Callout type="gotcha">
+DNS-based discovery inherits DNS caching. A client that caches a resolved address for the TTL — or worse, forever, which some HTTP clients do by default — will keep sending traffic to a task that no longer exists. Short TTLs help; a client that honours them helps more.
+</Callout>
+
+## ECS Service Connect
+
+Service Connect gives each task a sidecar proxy and a short logical name. The application calls `http://pricing`, the proxy resolves and load-balances per request, and you get retries and connection-level metrics without a load balancer per service.
+
+It is the middle ground: most of what a service mesh gives you, without adopting one.
+
+<Snippet
+  lang="yaml"
+  filename="service-connect.yaml"
+  code={`PricingService:
+  Type: AWS::ECS::Service
+  Properties:
+    ServiceConnectConfiguration:
+      Enabled: true
+      Namespace: internal
+      Services:
+        - PortName: http
+          # Callers reach this as http://pricing — no load balancer,
+          # no hardcoded address, and per-request balancing.
+          DiscoveryName: pricing
+          ClientAliases:
+            - Port: 80
+              DnsName: pricing
+      LogConfiguration:      # proxy logs: connection errors and retries
+        LogDriver: awslogs
+
+CheckoutService:
+  Type: AWS::ECS::Service
+  Properties:
+    ServiceConnectConfiguration:
+      Enabled: true
+      Namespace: internal   # same namespace: checkout can now call pricing`}
+/>
+
+## Timeouts and retries are part of discovery
+
+Finding a service is half the problem. What happens when it is slow is the other half, and it is where cascading failures come from.
+
+Three rules:
+
+- **Every call has a timeout.** A call with no timeout inherits the caller's, and eventually the whole chain waits on the slowest hop.
+- **Timeouts shrink as you go deeper.** If checkout has a 3-second budget, its call to pricing gets less, not the same.
+- **Retries need a budget and jitter.** Unbounded retries turn a slow dependency into a self-inflicted denial of service, and synchronised retries arrive as a thundering herd.
+
+<Callout type="security">
+`awsvpc` networking gives each task its own security group, which is what makes tier isolation possible in a container platform. Chain them by reference exactly as in module 3: `sg-checkout` is the only source allowed into `sg-pricing` on the service port.
+</Callout>
+
+<Decision
+  question="Twelve services call each other. A team proposes putting an internal ALB in front of every one. What is the objection?"
+  options={[
+    { id: 'a', text: 'Twelve load balancers is twelve hourly charges and an extra hop on every call' },
+    { id: 'b', text: 'Internal ALBs cannot route to Fargate tasks' },
+    { id: 'c', text: 'ALBs do not support health checks for internal services' },
+  ]}
+  answer="a"
+  reveal="(b) and (c) are both false — internal ALBs route to Fargate tasks by IP and health-check them normally, which is why this design is so tempting. The objection in (a) is cost and latency: twelve balancers bill hourly plus per LCU, and every internal call takes an extra network hop for balancing that Service Connect or Cloud Map does closer to the caller. Keep an ALB where something outside the cluster needs a stable endpoint; use Service Connect between services inside it."
+/>
+
+## The decision this enables
+
+You can pick a discovery mechanism from the number of services and whether you need per-request behaviour — and you know that timeouts and retries are part of the same decision rather than a later concern.

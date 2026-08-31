@@ -1,0 +1,279 @@
+id: locked-out-of-the-bucket
+title: "Locked out of the bucket"
+domain: secure
+difficulty: medium
+brief: >
+  A data science team in the analytics account cannot read a bucket that lives
+  in the platform account. They have an IAM role with s3:GetObject on the
+  bucket, the bucket policy names their role, and every call still returns
+  AccessDenied. Three people have already tried adding permissions. You have
+  been asked to stop that happening and find the actual cause.
+timeLimitSeconds: 1200
+concepts: [policy-evaluation, resource-policy, identity-policy, s3-encryption, s3-access-control]
+modules: [account-security, storage]
+
+tasks:
+  - id: read-the-denial
+    prompt: >
+      Start with the evaluation, not the policies. Cross-account access to an
+      S3 object requires which of these to be true?
+    points: 10
+    options:
+      - id: a
+        text: "The identity policy in the analytics account must allow it AND the bucket policy in the platform account must allow it"
+        correct: true
+        why: >
+          Cross-account access is evaluated twice, once in each account, and
+          both evaluations must return Allow. Neither account can grant access
+          on behalf of the other, which is exactly the property that makes an
+          account a security boundary.
+      - id: b
+        text: "The bucket policy alone, since a resource policy overrides the identity policy for the resource it names"
+        correct: false
+        why: >
+          A resource policy never overrides an identity policy — nothing
+          overrides an explicit deny, and an allow in one account cannot supply
+          the missing allow in the other.
+        constraint_flip: >
+          Within a single account this is nearly right: an S3 bucket policy
+          alone is sufficient there, because the two evaluations collapse into
+          one account's policy set and either an identity allow or a resource
+          allow will do.
+      - id: c
+        text: "The identity policy alone, since the role is the principal making the call"
+        correct: false
+        why: >
+          The role is the principal, but it is a principal from another
+          account. The account that owns the bucket has not agreed to anything
+          yet.
+        constraint_flip: >
+          True if the role and the bucket were in the same account and the
+          bucket had no policy at all — then the identity policy is the whole
+          decision.
+      - id: d
+        text: "A trust policy on the bucket naming the analytics account"
+        correct: false
+        why: >
+          Buckets do not have trust policies. Trust policies belong to roles
+          and govern who may assume them, not who may read an object.
+        constraint_flip: >
+          Trust policies are the right mechanism one step earlier — if the
+          analytics principals had to assume a role in the platform account,
+          that role's trust policy is what would name them.
+    hints:
+      - text: >
+          Count the accounts involved. Then count how many policy evaluations
+          an account boundary implies.
+      - text: >
+          Ask which account owns the bucket, and whether anything that account
+          controls has said yes.
+    debrief: >
+      Both sides must allow, always. This is why "I added the permission and it
+      still fails" is the most common cross-account symptom: the fix was
+      applied in whichever account the engineer had a console open in.
+
+  - id: the-kms-line
+    prompt: >
+      The bucket policy and the role policy both check out. Here is the
+      bucket's default encryption configuration and the role's policy. What is
+      missing?
+    artifact:
+      label: "Bucket encryption + role policy (excerpt)"
+      lang: json
+      content: |
+        {
+          "ServerSideEncryptionConfiguration": {
+            "Rules": [{
+              "ApplyServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "aws:kms",
+                "KMSMasterKeyID": "arn:aws:kms:eu-west-1:111122223333:key/8f0e...c1a2"
+              }
+            }]
+          },
+          "RolePolicy": {
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:ListBucket"],
+            "Resource": ["arn:aws:s3:::platform-curated/*", "arn:aws:s3:::platform-curated"]
+          }
+        }
+    points: 15
+    options:
+      - id: a
+        text: "kms:Decrypt on the CMK, granted by both the role policy and the key policy"
+        correct: true
+        why: >
+          Objects encrypted with a customer managed key cannot be read without
+          permission to use that key, and a KMS key policy is a resource policy
+          in the platform account — so this is the same two-sided evaluation
+          again, one layer down. The S3 error surfaces as AccessDenied and says
+          nothing about KMS.
+      - id: b
+        text: "s3:GetObjectVersion, because versioning is enabled on the bucket"
+        correct: false
+        why: >
+          GetObject reads the current version without needing
+          GetObjectVersion; that action is only required for requests naming a
+          specific version id.
+        constraint_flip: >
+          It becomes the missing permission the moment the analytics job starts
+          reading a pinned version — a reproducible pipeline that names
+          versionId, for instance.
+      - id: c
+        text: "s3:PutObject, so the client can write back the decrypted copy"
+        correct: false
+        why: >
+          Nothing in the failing path writes. Adding write permission to fix a
+          read is how a least-privilege policy quietly becomes an
+          administrative one.
+        constraint_flip: >
+          Required if the analytics account were also landing results in the
+          same bucket — and then it needs kms:GenerateDataKey too, not just
+          Decrypt.
+      - id: d
+        text: "A VPC endpoint policy allowing the bucket"
+        correct: false
+        why: >
+          There is no evidence of an endpoint in the path, and an endpoint
+          policy failure produces a denial from the endpoint, not from the
+          bucket.
+        constraint_flip: >
+          This is the right answer when the traffic goes through a gateway
+          endpoint whose policy is still the default deny-all-but-listed — a
+          common finding right after someone tightens egress.
+    hints:
+      - text: >
+          Look at the SSEAlgorithm. Then ask what a client needs, beyond S3
+          permissions, to turn those bytes back into a file.
+      - text: >
+          A KMS key has a policy of its own, in the account that owns the key.
+    debrief: >
+      SSE-KMS turns one access decision into two. The role policy needs
+      kms:Decrypt and the key policy must name the analytics principal; either
+      one alone produces the same opaque AccessDenied.
+
+  - id: the-fix
+    prompt: >
+      You now have a working path. The platform team asks you to write it up as
+      the pattern other teams should copy. Which shape do you recommend?
+    points: 15
+    options:
+      - id: a
+        text: "Bucket policy grants a named role in the analytics account; that role holds the S3 and KMS permissions; the key policy names the same role"
+        correct: true
+        why: >
+          One named principal, granted in three places that each belong to the
+          account that owns the thing being granted. It is auditable — you can
+          answer "who can read this bucket" from the bucket policy — and it
+          revokes cleanly by removing one ARN.
+      - id: b
+        text: "Bucket policy grants the whole analytics account as principal; the analytics account decides internally who gets access"
+        correct: false
+        why: >
+          Delegating to the account root means the platform account can no
+          longer answer who has access to its own data — anyone with IAM
+          permissions in analytics can grant themselves the role.
+        constraint_flip: >
+          This is the standard and correct pattern when the two accounts are
+          under one team's control and the analytics account has its own tight
+          IAM guardrails — it scales far better than naming individual roles.
+      - id: c
+        text: "Make the objects public-read and restrict by IP range instead"
+        correct: false
+        why: >
+          Public with a condition is still public if the condition is ever
+          removed or evaluated on a spoofable attribute, and it abandons
+          identity as the control entirely.
+        constraint_flip: >
+          IP conditions earn their place as a defence-in-depth *addition* to an
+          identity grant — aws:SourceIp on top of a principal, never instead of
+          one.
+      - id: d
+        text: "Copy the objects nightly into a bucket the analytics account owns"
+        correct: false
+        why: >
+          It removes the access problem by duplicating the data, doubling
+          storage cost and creating a second copy with its own lifecycle,
+          encryption and deletion story.
+        constraint_flip: >
+          Copying is the right answer when the two sides genuinely need
+          different retention or residency — a regulated export, say, where the
+          copy is the point rather than a workaround.
+    hints:
+      - text: >
+          Ask which account should be able to answer the question "who can read
+          this data?" and make sure the design lets it.
+    debrief: >
+      The pattern that survives an audit is the one where every grant lives in
+      the account that owns the resource, and every grant names a principal you
+      could revoke in a single edit.
+
+  - id: prove-it
+    prompt: >
+      Before you close the ticket, what do you check to prove the fix is the
+      fix, rather than a coincidence of caching?
+    points: 10
+    options:
+      - id: a
+        text: "CloudTrail data events for the bucket, filtered to the role, showing a successful GetObject after the change"
+        correct: true
+        why: >
+          It is the only evidence that the actual principal made the actual
+          call successfully against the actual object, with a timestamp you can
+          place after the change.
+      - id: b
+        text: "The IAM policy simulator returning Allow for the role"
+        correct: false
+        why: >
+          The simulator evaluates identity policies. It does not evaluate the
+          bucket policy in the other account, and it does not know about the
+          KMS key policy — precisely the two things that were broken.
+        constraint_flip: >
+          It is a good first check for a single-account permission question,
+          where the identity policy really is the whole decision.
+      - id: c
+        text: "An s3:ListBucket call succeeding from the analytics account"
+        correct: false
+        why: >
+          Listing needs no KMS permission at all, so it will succeed while
+          every object read still fails. It proves the least interesting half.
+        constraint_flip: >
+          If the original symptom had been a failure to list, this is exactly
+          the right test — and would point at the bucket ARN rather than the
+          object ARN in the policy.
+      - id: d
+        text: "Access Analyzer reporting no external access findings"
+        correct: false
+        why: >
+          A clean Access Analyzer report means nothing unintended is shared. It
+          says nothing about whether the intended sharing works.
+        constraint_flip: >
+          Run it immediately after, as the second check: it is the right tool
+          for confirming you granted only what you meant to.
+    hints:
+      - text: >
+          You want evidence of a real call by the real principal, not a model
+          of one.
+    debrief: >
+      Simulators model the account you are standing in. Cross-account problems
+      are settled with logs from the account that owns the resource.
+
+reference:
+  summary: >
+    Cross-account S3 access with SSE-KMS is a three-grant pattern, and every
+    grant lives in the account that owns what is being granted. The failure
+    mode is silent because S3 reports a KMS denial as AccessDenied.
+  decisions:
+    - label: "Where the decision is made"
+      choice: "Both accounts must allow — identity policy in the consumer, resource policy in the owner"
+    - label: "The missing permission"
+      choice: "kms:Decrypt on the CMK, in the role policy and in the key policy"
+    - label: "The pattern to standardise"
+      choice: "Bucket policy names one role; that role holds S3 + KMS; key policy names the same role"
+    - label: "How you prove it"
+      choice: "CloudTrail data events showing a successful GetObject by that role after the change"
+
+reference_links:
+  - label: "How Amazon S3 authorizes a request"
+    url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/how-s3-evaluates-access-control.html"
+  - label: "Cross-account access to KMS keys"
+    url: "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-modifying-external-accounts.html"

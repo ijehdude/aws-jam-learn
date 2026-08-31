@@ -1,0 +1,115 @@
+---
+slug: events-and-automation
+title: Events and automation
+summary: EventBridge as the seam between something happening and something reacting, and where it belongs against SNS and a scheduled job.
+estimatedMinutes: 11
+concepts: [eventbridge, cloudwatch-alarm, cloudtrail, observability]
+---
+
+Monitoring tells you something happened. Automation is what happens next without a human. EventBridge is the piece in between.
+
+## What EventBridge is
+
+A bus that receives events, matches them against rules, and delivers them to targets. Events arrive from AWS services automatically, from your own applications, and from some third-party SaaS products.
+
+The value is decoupling: the thing that happened does not need to know what reacts to it, and you can add a second reaction without touching the first.
+
+<Snippet
+  lang="json"
+  filename="rule.json"
+  code={`{
+  "source": ["aws.ec2"],
+  "detail-type": ["EC2 Spot Instance Interruption Warning"],
+  "detail": { "instance-action": ["terminate"] }
+}
+
+// Targets: a Lambda that drains the instance, an SNS topic that notifies
+// the team, and a Step Functions workflow that reschedules the job.
+// Three reactions, one event, none of them aware of the others.`}
+/>
+
+## Where it sits against the alternatives
+
+<Compare
+  columns={['EventBridge', 'SNS', 'A scheduled job']}
+  rows={[
+    { label: 'Routing', values: ['Content-based rules on the event body', 'Everything on the topic goes to every subscriber', 'n/a'] },
+    { label: 'Sources', values: ['AWS services, your apps, SaaS partners', 'Whatever publishes to the topic', 'A clock'] },
+    { label: 'Filtering', values: ['Rich pattern matching', 'Message attribute filtering, simpler', 'n/a'] },
+    { label: 'Latency', values: ['Near real time', 'Near real time', 'As often as it runs'] },
+    { label: 'Fan-out', values: ['Up to 5 targets per rule, many rules', 'Very wide fan-out, high throughput', 'n/a'] },
+    { label: 'Best at', values: ['Reacting to state changes with routing logic', 'Notifying many subscribers quickly', 'Work that genuinely belongs on a calendar'] },
+  ]}
+  chooseWhen={[
+    'The reaction depends on what the event contains, or the source is an AWS service.',
+    'Simple, high-throughput fan-out where every subscriber wants everything.',
+    'Nothing emits an event and polling is the only option — increasingly rare.',
+  ]}
+/>
+
+<Callout type="exam">
+"React to an AWS service state change" is EventBridge. "Notify many subscribers of the same message" is SNS. "Decouple a producer from a consumer that processes at its own pace" is SQS. Those three phrases separate most questions in this area.
+</Callout>
+
+## The scheduler
+
+EventBridge Scheduler replaces cron-on-an-instance and the older CloudWatch Events rules. It supports one-off schedules, time zones with daylight saving, retries and a dead-letter queue.
+
+The practical value is that a scheduled task stops being something that lives on a server somebody has to keep alive.
+
+## Automation worth having early
+
+Three patterns that pay for themselves quickly:
+
+**Auto-remediation.** A Config rule detects a non-compliant resource — an unencrypted volume, a security group open to the world — and an EventBridge rule triggers a Systems Manager document that fixes it and records what it did.
+
+**Operational events.** Spot interruption warnings, RDS failovers, Health Dashboard notices, deployment state changes. Routed to the team's channel, they turn "we found out from a customer" into "we knew before the alarm".
+
+**Cost guardrails.** A Budgets alarm on an unexpected spend increase, routed to a rule that notifies and optionally stops a runaway resource.
+
+<Snippet
+  lang="yaml"
+  filename="remediation.yaml"
+  code={`# Detect: a security group has been opened to the world.
+UnrestrictedSshRule:
+  Type: AWS::Config::ConfigRule
+  Properties:
+    Source:
+      Owner: AWS
+      SourceIdentifier: INCOMING_SSH_DISABLED
+
+# React: revoke it, and leave a record of what was done and why.
+RemediateRule:
+  Type: AWS::Events::Rule
+  Properties:
+    EventPattern:
+      source: [aws.config]
+      detail-type: ['Config Rules Compliance Change']
+      detail:
+        newEvaluationResult:
+          complianceType: [NON_COMPLIANT]
+    Targets:
+      - Arn: !Ref RevokeIngressAutomation
+        Id: revoke
+      - Arn: !Ref SecurityTopic          # tell someone as well as fixing it
+        Id: notify`}
+/>
+
+<Callout type="security">
+Auto-remediation that fixes silently is a trap. Something that changes production without telling anyone will eventually change the wrong thing, and nobody will know why. Always pair the fix with a notification.
+</Callout>
+
+<Decision
+  question="A team wants to be notified within a minute whenever an RDS instance fails over, and to have a Lambda function flush a connection cache. What do you build?"
+  options={[
+    { id: 'a', text: 'An EventBridge rule matching the RDS failover event, with the topic and the function as targets' },
+    { id: 'b', text: 'A Lambda function on a one-minute schedule polling the RDS API' },
+    { id: 'c', text: 'A CloudWatch alarm on the RDS failover metric with an SNS action' },
+  ]}
+  answer="a"
+  reveal="(b) is the pattern EventBridge exists to replace — polling every minute means paying continuously to usually learn nothing, and still averaging thirty seconds of delay. (c) is close and there is no failover metric to alarm on; failover is an *event*, not a measurement, which is exactly the distinction between the two services. (a) fits: RDS emits the event, one rule matches it, and both targets react independently. Adding a third reaction later touches nothing that already exists."
+/>
+
+## The decision this enables
+
+You can tell the difference between something you **measure** and something that **happens**. Measurements get alarms; occurrences get EventBridge rules. Confusing them produces polling loops that cost money to learn nothing.

@@ -1,0 +1,103 @@
+---
+slug: ec2-fargate-lambda
+title: EC2, Fargate or Lambda
+summary: The two questions that decide the compute model, and the limits that turn a good fit into a bad one.
+estimatedMinutes: 14
+concepts: [compute-decision, lambda, fargate, ec2-family]
+---
+
+This is the highest-leverage decision in the module, and it is usually made by habit rather than by analysis. Two questions settle most of it.
+
+<Diagram id="compute-model-decision" />
+
+## The two questions
+
+**How long does one unit of work run?** Under fifteen minutes keeps Lambda on the table. Beyond that it is out, without further discussion.
+
+**What fraction of the time is the compute idle?** Mostly idle favours per-invocation billing. Continuously busy favours a committed instance, because you are paying for capacity you are actually using.
+
+Everything else — control, hardware, licensing, cold starts — refines an answer those two questions have already narrowed.
+
+## Where each one stops working
+
+<Compare
+  columns={['EC2 stops being right when', 'Fargate stops being right when', 'Lambda stops being right when']}
+  rows={[
+    { label: 'Utilisation', values: ['The fleet is mostly idle and you are paying for air', 'Same — Fargate bills for requested capacity, not used', 'Load is steady and heavy; per-invocation gets expensive'] },
+    { label: 'Operations', values: ['Nobody wants to own patching and AMIs', '—', '—'] },
+    { label: 'Duration', values: ['—', '—', 'Work exceeds 15 minutes'] },
+    { label: 'Hardware', values: ['—', 'You need a GPU or bare metal', 'Same'] },
+    { label: 'Latency', values: ['—', 'Task start of tens of seconds is too slow', 'Cold starts are on the critical path and cannot be hidden'] },
+    { label: 'State', values: ['—', '—', 'The function needs large local disk or long-lived connections'] },
+  ]}
+  chooseWhen={[
+    'Steady load, special hardware, a licence tied to a host, or an OS-level agent that must run.',
+    'Containerised work that needs more control or longer runs than Lambda allows, without owning instances.',
+    'Event-driven or spiky work where one unit finishes quickly and idle time dominates.',
+  ]}
+/>
+
+<Callout type="cost">
+The crossover is roughly this: below a few hundred thousand invocations a day, Lambda is almost always cheaper than an instance sized to handle the peak. Above steady, sustained load, a committed instance wins. The expensive mistake is running a busy, constant workload on Lambda because it started small and nobody re-checked.
+</Callout>
+
+## Cold starts, honestly
+
+A cold start is the time to provision an execution environment and initialise your code. It affects the first request into a new environment — after a deploy, after a scale-out, after a period of inactivity.
+
+What actually helps:
+
+- **Smaller deployment packages.** Initialisation time scales with what has to be loaded.
+- **More memory.** Lambda allocates CPU proportionally to memory, so a function with 1769 MB gets a full vCPU and initialises faster. Often *cheaper* overall, because it finishes sooner.
+- **Provisioned concurrency**, if latency is contractual. It keeps environments warm and bills for them, which trades away part of the reason you chose Lambda.
+- **Avoiding VPC attachment** unless you need it. It is far less costly than it used to be, and it is still not free.
+
+<Callout type="gotcha">
+Raising Lambda memory to reduce cost sounds backwards and frequently works. Billing is memory × duration; doubling memory can more than halve duration for CPU-bound work. Measure it with AWS Lambda Power Tuning rather than guessing.
+</Callout>
+
+## Fargate: the middle that is often right
+
+Fargate is the option teams skip past, and it fits a very common shape: an existing containerised application, a load that is neither tiny nor huge, and a team that does not want to run instances.
+
+<Compare
+  columns={['ECS on EC2', 'ECS on Fargate']}
+  rows={[
+    { label: 'You manage', values: ['The container instances as well as the tasks', 'Only the tasks'] },
+    { label: 'Bin packing', values: ['Yours to optimise — can be very efficient', 'One task per allocation; less dense'] },
+    { label: 'Cost at high, steady utilisation', values: ['Cheaper, especially with Spot or a Savings Plan', 'More expensive per unit'] },
+    { label: 'Cost at low or spiky utilisation', values: ['You pay for idle instances', 'You pay for running tasks only'] },
+    { label: 'GPU, special instance types', values: ['Available', 'Not available'] },
+    { label: 'Daemon-style sidecars per host', values: ['Possible', 'Not possible — no host to run on'] },
+  ]}
+  chooseWhen={[
+    'High steady utilisation where dense bin packing pays for the operational work, or you need specific hardware.',
+    'You want containers without instances, and the workload is not dense enough for the bin-packing win to matter.',
+  ]}
+/>
+
+## Worked example
+
+Take the module frame: $31,000 a month, 8% average CPU.
+
+- 8% average means the fleet is sized for a peak that rarely arrives. **Right-size first** — that alone is often 40%.
+- Then ask what the load looks like. If it is spiky with long idle troughs, part of it belongs on Lambda or scales to zero.
+- Whatever remains steady gets a **Compute Savings Plan** sized to the trough.
+- Anything batch or asynchronous moves to **Spot**.
+
+Notice the order. Committing to a fleet before right-sizing it locks in the over-provisioning for a year.
+
+<Decision
+  question="An image-processing job takes 90 seconds per image, arrives at roughly 400 images per day in unpredictable bursts, and needs 4 GB of memory. Which compute model?"
+  options={[
+    { id: 'a', text: 'Lambda, triggered by an S3 event' },
+    { id: 'b', text: 'An EC2 Auto Scaling group consuming from a queue' },
+    { id: 'c', text: 'Fargate tasks launched per batch' },
+  ]}
+  answer="a"
+  reveal="Run the two questions. Ninety seconds is comfortably inside the fifteen-minute ceiling, and 400 invocations a day means roughly ten hours of compute per month — so idle time overwhelmingly dominates. (b) means an instance running all day for that, or scaling machinery to manage the troughs. (c) is defensible and adds tens of seconds of task startup per burst plus a container pipeline to maintain, for no benefit at this volume. (a) fits: 4 GB is well within Lambda's 10 GB limit, the bursts absorb automatically, and the idle cost is zero. It would flip if images arrived continuously all day, or if one took twenty minutes."
+/>
+
+## The decision this enables
+
+You can now answer "which compute?" with two measurements instead of a preference — duration of one unit of work, and idle fraction — and then justify the answer against the limits that would break it.

@@ -1,0 +1,118 @@
+---
+slug: stacks-and-change-sets
+title: Stacks, change sets and drift
+summary: What happens when an update fails, why a change set is the most under-used feature in CloudFormation, and how a fix made at 3 a.m. quietly expires.
+estimatedMinutes: 13
+concepts: [cloudformation, change-set, stack-drift, iac]
+---
+
+A stack is a unit of lifecycle: everything in it is created, updated and deleted together. That coupling is the point, and it is also why the failure modes matter.
+
+<Diagram id="cfn-stack-lifecycle" />
+
+## Change sets
+
+A change set answers the question everyone should ask before a deploy: **what is this actually going to do?**
+
+It reports each resource as `Add`, `Modify` or `Remove`, and — critically — whether a modification requires **replacement**. Replacement means the resource is destroyed and recreated, which for a database is not a configuration change but an outage with data loss.
+
+<Callout type="gotcha">
+The three replacement categories are worth memorising. `Never` is a safe in-place update. `Conditionally` depends on other properties and is the dangerous one, because it looks safe. `Always` means a new resource, every time. Changing an RDS `DBInstanceIdentifier` or an EC2 `AvailabilityZone` is `Always`.
+</Callout>
+
+<Snippet
+  lang="bash"
+  filename="never-deploy-blind.sh"
+  code={`# Create the change set — nothing happens to the stack yet.
+aws cloudformation create-change-set \\
+  --stack-name prod-api --change-set-name review-$(date +%s) \\
+  --template-body file://template.yaml --capabilities CAPABILITY_IAM
+
+# Read it. Replacement=True on anything stateful is a stop sign.
+aws cloudformation describe-change-set \\
+  --stack-name prod-api --change-set-name review-1234567890 \\
+  --query 'Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]' \\
+  --output table
+
+# Only then execute.
+aws cloudformation execute-change-set \\
+  --stack-name prod-api --change-set-name review-1234567890`}
+/>
+
+## When an update fails
+
+CloudFormation rolls back automatically to the last known-good state. That is usually what you want and occasionally not — a rollback also reverts the half of the change that worked.
+
+The state to recognise is `UPDATE_ROLLBACK_FAILED`. It means the rollback itself could not complete, usually because something was changed outside CloudFormation and the rollback tried to restore a resource that no longer matches. It is the one state that needs a human: `continue-update-rollback`, optionally skipping the resources that cannot be restored.
+
+<Callout type="cost">
+`DisableRollback` on a create is genuinely useful when debugging: the failed resources stay so you can look at them, rather than being deleted before you can see the error. Use it in development and never leave it on in a pipeline.
+</Callout>
+
+## Drift is the quiet one
+
+Drift is the gap between what the template says and what the account contains. It appears the moment someone changes something in the console.
+
+That is not a moral failing — fixing production by hand during an incident is correct. The problem is what happens next: the change is invisible to CloudFormation, and the next stack update may silently revert it, reopening the outage at a time nobody is watching for it.
+
+<Compare
+  columns={['Fix in the console during an incident', 'Fix in the template']}
+  rows={[
+    { label: 'Time to resolution', values: ['Minutes', 'However long the pipeline takes'] },
+    { label: 'Correct during an incident', values: ['Yes', 'Often too slow'] },
+    { label: 'Survives the next deploy', values: ['No', 'Yes'] },
+    { label: 'Visible to the next person', values: ['Only in CloudTrail, without the reason', 'In the diff, with the commit message'] },
+  ]}
+  chooseWhen={[
+    'The site is down. Do this first.',
+    'Immediately afterwards, before the incident is closed. The fix is not finished until it is here.',
+  ]}
+/>
+
+<Snippet
+  lang="bash"
+  filename="detect-drift.sh"
+  code={`aws cloudformation detect-stack-drift --stack-name prod-api
+
+aws cloudformation describe-stack-resource-drifts \\
+  --stack-name prod-api \\
+  --stack-resource-drift-status-filters MODIFIED DELETED \\
+  --query 'StackResourceDrifts[].[LogicalResourceId,StackResourceDriftStatus]' \\
+  --output table
+
+# Worth running on a schedule and alarming on. Drift found six months later
+# is archaeology; drift found the next morning is a five-minute pull request.`}
+/>
+
+## Composing stacks
+
+<Compare
+  columns={['One big stack', 'Nested stacks', 'Separate stacks + exports', 'StackSets']}
+  rows={[
+    { label: 'Scope', values: ['One environment', 'One environment, composed', 'Independent lifecycles', 'Many accounts and Regions'] },
+    { label: 'Update blast radius', values: ['Everything', 'Everything', 'One stack', 'Per account'] },
+    { label: 'Sharing values', values: ['Direct references', 'Parameters and outputs', 'Export and ImportValue', 'Parameters per target'] },
+    { label: 'The catch', values: ['A slow, risky update', 'A failure anywhere rolls back the parent', 'An export cannot change while imported', 'Needs Organizations'] },
+  ]}
+  chooseWhen={[
+    'A small environment where everything genuinely does change together.',
+    'A repeated pattern — a VPC, a service — instantiated several times in one environment.',
+    'Components with genuinely different change rates: the network moves yearly, the app daily.',
+    'The same baseline across every account in an organisation.',
+  ]}
+/>
+
+<Decision
+  question="A change set on a production stack reports the RDS instance as Modify with Replacement: True. What do you do?"
+  options={[
+    { id: 'a', text: 'Execute it — Modify means an in-place change' },
+    { id: 'b', text: 'Stop; replacement destroys and recreates the database' },
+    { id: 'c', text: 'Execute it during a maintenance window, since replacement is brief' },
+  ]}
+  answer="b"
+  reveal="(a) misreads the output in the most expensive possible way: the Action is Modify because the logical resource stays in the template, but Replacement: True means the physical resource is destroyed and a new one created. (c) treats it as a duration problem — replacement is not slow, it is destructive, and the new instance is empty. Find which property forced it (usually an identifier, an engine change or an AZ), and either change it a different way or plan a real migration with a snapshot and a cutover."
+/>
+
+## The decision this enables
+
+You never deploy blind again. A change set costs thirty seconds, tells you exactly what will be destroyed, and is the difference between a routine update and an outage you caused with a one-line change.

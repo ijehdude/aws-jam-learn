@@ -1,0 +1,105 @@
+---
+slug: reading-an-architecture
+title: Reading an architecture
+summary: A repeatable first pass over any AWS design — what to look at, in what order, and the four questions that catch most of what is wrong.
+estimatedMinutes: 12
+concepts: [well-architected, availability-zone, service-scope, shared-responsibility, iac]
+---
+
+You will be handed diagrams for the rest of your career. Most of them are wrong in one of about six ways, and you can find those ways in five minutes if you look in a fixed order.
+
+This lesson is that order.
+
+## Pass 1 — find the zonal resources
+
+Everything Regional and global already survives a zone failure. So the first pass is a hunt: **which boxes on this diagram live in exactly one Availability Zone?**
+
+EC2 instances. EBS volumes. Subnets. NAT gateways. RDS instances without Multi-AZ. Anything you placed yourself.
+
+Each of those needs an answer to "and when that zone fails?". If the answer is "we'd be down", that is a finding — possibly an accepted one, but a finding.
+
+<Callout type="exam">
+This single pass answers a large share of exam questions. If a design has any tier in one zone and the question mentions availability, the design is wrong before anything else is considered.
+</Callout>
+
+## Pass 2 — follow one request end to end
+
+Pick the most important request the system serves and trace it. At every hop ask two things: *what decides whether this hop is allowed?* and *what happens if the thing on the other side is gone?*
+
+<Snippet
+  lang="text"
+  filename="trace.txt"
+  code={`user → Route 53          global, healthy by default
+     → CloudFront          edge; cache miss falls through
+     → ALB                 needs ≥2 subnets in ≥2 AZs   ← check
+     → target group        health check gates membership ← check
+     → app instance        ASG across ≥2 AZs?            ← check
+     → security group      sg-alb → sg-app :8080         ← check
+     → RDS writer          Multi-AZ standby present?     ← check
+     → secret              from Secrets Manager, not env ← check`}
+/>
+
+Five checks in one trace. Every one of them is a question with a yes/no answer, and every "no" is a real finding rather than a matter of taste.
+
+## Pass 3 — put every responsibility on a side
+
+For each managed service in the diagram, name what is still yours. Usually: the data, who can read it, the encryption choice, and the network rules around it.
+
+Then ask whether anyone owns those. "We use RDS so backups are handled" is half true — AWS runs the backups, and somebody still has to have decided the retention period and tested a restore.
+
+<Compare
+  columns={['Looks handled', 'Actually still yours']}
+  rows={[
+    { label: 'RDS backups', values: ['AWS runs them nightly', 'Retention period, and whether a restore has ever been tried'] },
+    { label: 'S3 durability', values: ['Eleven nines', 'Versioning, and whether a delete is recoverable'] },
+    { label: 'Lambda patching', values: ['AWS patches the runtime', 'Upgrading before the runtime is deprecated'] },
+    { label: 'Managed encryption', values: ['Encrypted at rest', 'Who can use the key — that is an IAM question'] },
+  ]}
+  chooseWhen={[
+    'You are listing what AWS operates so the team stops re-implementing it.',
+    'You are reviewing risk — this column is where the incidents come from.',
+  ]}
+/>
+
+## Pass 4 — ask what it costs and what it buys
+
+Every design is buying something with something. Name both.
+
+- Multi-Region buys Region-failure survival with roughly double the cost and a permanent operational tax.
+- Serverless buys operational simplicity with a runtime ceiling and cold starts.
+- Reserved capacity buys a discount with a commitment you may regret.
+- A single NAT gateway buys a few dollars a month with a single point of failure.
+
+If nobody can state the sentence, the trade has not been made deliberately.
+
+<Callout type="gotcha">
+The most expensive architectural mistakes are rarely wrong components. They are correct components arranged so that a single failure takes several of them at once — one zone, one gateway, one account, one credential.
+</Callout>
+
+## The whole pass, as a checklist
+
+<Snippet
+  lang="text"
+  filename="first-pass.txt"
+  code={`1. Which resources are zonal, and does each have a sibling elsewhere?
+2. Trace one request: what authorises each hop, what happens if the next hop is gone?
+3. For every managed service, what is still ours — data, access, keys, retention?
+4. What is this design buying, and what is it paying?
+5. Can it be rebuilt from a template, or only from the memory of whoever built it?
+6. Who gets paged, and does the alarm tell them anything actionable?`}
+/>
+
+<Decision
+  question="A diagram shows CloudFront → ALB → ASG across two AZs → RDS Multi-AZ, with a single NAT gateway in eu-west-1a serving both private subnets. What is the most significant finding?"
+  options={[
+    { id: 'a', text: 'The NAT gateway is a single point of failure for outbound traffic in both zones' },
+    { id: 'b', text: 'CloudFront in front of an ALB is redundant for a dynamic application' },
+    { id: 'c', text: 'RDS Multi-AZ does not provide read scaling' },
+  ]}
+  answer="a"
+  reveal="(c) is true and is not a finding — nobody claimed Multi-AZ was for reads, and if the write load fits, no replica is needed. (b) is wrong: CloudFront in front of dynamic content still terminates TLS at the edge and carries traffic on the AWS backbone. (a) is the real one, and it is the classic shape — every tier was carefully doubled and the shared gateway underneath them was not, so a single zone failure removes outbound access for instances in the *healthy* zone too."
+/>
+
+## The decision this enables
+
+You have a repeatable first pass. It is not a substitute for knowing the services — that is the rest of this curriculum — but it means you will never again stare at an architecture diagram without knowing where to start.

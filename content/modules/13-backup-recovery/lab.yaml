@@ -1,0 +1,315 @@
+module: backup-recovery
+title: "Pick a DR strategy under budget"
+intro: >
+  The board has asked what happens if the Region goes down. You have two
+  numbers, a budget, and a plan nobody has tested. You will translate the
+  requirement into a strategy, find the control that survives a compromised
+  administrator, and read a test record for the three findings it contains.
+estimatedMinutes: 22
+
+steps:
+  - id: brief
+    kind: instruction
+    title: What you have been given
+    body: >
+      A four-hour recovery time objective and a one-hour recovery point
+      objective, agreed with the business. A budget that will not carry a
+      second full environment. A Multi-AZ database with a cross-Region read
+      replica, daily same-Region backups, and a runbook last edited two years
+      ago.
+    expected: >
+      Two numbers answered by two different mechanisms, one gap that makes the
+      backups accident-recovery rather than disaster-recovery, and one
+      capability that has never been demonstrated.
+
+  - id: strategy
+    kind: choice
+    title: Choose the strategy
+    body: >
+      RTO four hours, RPO one hour, and no budget for a second full
+      environment. Which of the four strategies?
+    options:
+      - id: a
+        text: "Pilot light — data replicating continuously, compute defined as code but not running"
+        correct: true
+        correction: >
+          Right, and note that it satisfies the two numbers by two different
+          mechanisms. Continuous replication gives an RPO of seconds, far
+          inside the one-hour objective. Compute defined as CloudFormation
+          launches well within four hours. The recurring cost is the replica
+          and the storage, not a second environment.
+      - id: b
+        text: "Warm standby with a scaled-down running copy"
+        correct: false
+        correction: >
+          It meets both numbers comfortably and costs more than the budget
+          allows. It becomes the right answer if the RTO drops below about ten
+          minutes, or if the environment must be continuously exercised to be
+          trusted.
+      - id: c
+        text: "Backup and restore with hourly snapshots"
+        correct: false
+        correction: >
+          It meets the RPO and misses the RTO. Provisioning an environment and
+          restoring a large database is measured in hours — and the restore
+          alone frequently exceeds four.
+      - id: d
+        text: "Multi-site active-active"
+        correct: false
+        correction: >
+          Roughly double the infrastructure plus a permanent operational tax,
+          for objectives that do not require it. Most teams that build this
+          cannot operate it, and the complexity causes more outages than the
+          Region failures it prevents.
+
+  - id: backup-gap
+    kind: inspect
+    title: Read the backup plan
+    body: >
+      Here is the existing AWS Backup configuration. Read it against the
+      question the board actually asked.
+    artifact:
+      lang: json
+      content: |
+        {
+          "BackupPlanName": "production-daily",
+          "Rules": [
+            {
+              "RuleName": "daily",
+              "TargetBackupVault": "prod-vault",
+              "ScheduleExpression": "cron(0 3 ? * * *)",
+              "Lifecycle": { "DeleteAfterDays": 35 },
+              "CopyActions": []
+            }
+          ],
+          "Selection": {
+            "SelectionName": "explicit",
+            "Resources": [
+              "arn:aws:rds:eu-west-1:111111111111:db:orders",
+              "arn:aws:rds:eu-west-1:111111111111:db:catalogue"
+            ]
+          },
+          "_vault": {
+            "Name": "prod-vault",
+            "Region": "eu-west-1",
+            "VaultLock": null,
+            "AccessPolicy": "none"
+          }
+        }
+    question: >
+      Which gap most directly undermines the answer to "what happens if the
+      Region goes down"?
+    options:
+      - id: a
+        text: "CopyActions is empty, so every backup lives only in the Region that is assumed to have failed"
+        correct: true
+        correction: >
+          Exactly. Same-Region backups protect against deletion and corruption
+          — accident recovery — and are unreachable in the scenario the board
+          asked about. One copy action into a second Region is the difference.
+          The other two faults matter and answer different questions: explicit
+          ARN selection means a database created next month is unprotected, and
+          no Vault Lock means a compromised administrator can delete everything.
+      - id: b
+        text: "Explicit ARN selection means new databases are not protected"
+        correct: false
+        correction: >
+          A genuine and serious finding — tag-based selection would enrol future
+          resources automatically. It is not what breaks the Region-failure
+          answer, though.
+      - id: c
+        text: "No Vault Lock, so a compromised administrator could delete the backups"
+        correct: false
+        correction: >
+          Also a real finding, and it addresses the ransomware scenario rather
+          than the Region one. Both belong in the report; only one answers the
+          board.
+      - id: d
+        text: "35-day retention is too short for a seven-year compliance requirement"
+        correct: false
+        correction: >
+          No compliance requirement has been stated here. Adding a monthly rule
+          with long retention is sensible when one exists.
+
+  - id: ransomware
+    kind: choice
+    title: The control that survives a compromised administrator
+    body: >
+      A ransomware simulation assumes an attacker obtains administrator
+      credentials in the production account and deletes the backups before
+      encrypting the data. Which control survives?
+    options:
+      - id: a
+        text: "Vault Lock in compliance mode, or backups copied to a separate account"
+        correct: true
+        correction: >
+          Right. Compliance mode cannot be bypassed by anyone including root
+          until retention expires, and a copy in an account whose credentials
+          production does not hold is unreachable from the compromise.
+          Regulated organisations typically use both. Note that compliance mode
+          is irreversible after the grace period, so the retention period must
+          be right before you commit.
+      - id: b
+        text: "A vault access policy denying backup:DeleteRecoveryPoint"
+        correct: false
+        correction: >
+          An account administrator can amend the vault policy — which is
+          precisely what the scenario grants them. It is a reasonable layer
+          against accidental deletion, not against this.
+      - id: c
+        text: "Vault Lock in governance mode"
+        correct: false
+        correction: >
+          Governance mode can be bypassed by a principal holding the bypass
+          permission, which an administrator would have. It is the right choice
+          when you want a documented escape hatch, not when the threat is a
+          compromised admin.
+      - id: d
+        text: "Increasing retention to 365 days"
+        correct: false
+        correction: >
+          Retention is a schedule. An attacker with administrator rights edits
+          the plan and deletes the vault regardless of what the number says.
+
+  - id: test-record
+    kind: inspect
+    title: The test that was finally run
+    body: >
+      A first end-to-end test was run. Read the record and decide what it tells
+      you about the four-hour objective.
+    artifact:
+      lang: text
+      content: |
+        DR test — 2026-08-14, failover to eu-central-1
+
+          09:00  Declared. Runbook opened.
+          09:04  Blocked: recovery role lacked kms:Decrypt on the DR key.
+          09:22  Role fixed by hand. Database restore started.
+          10:51  Restore complete. 2.1 TB, 89 minutes.
+          10:58  Application stack deployed from template.
+          11:14  Smoke tests failed: application secret not present in DR Region.
+          11:40  Secret created by hand. Smoke tests pass.
+          11:52  DNS updated. Record TTL was 3600.
+          12:52  Cutover complete, serving traffic.
+
+          Measured RTO: 3h 52m against an objective of 4h.
+    question: How should this result be reported?
+    options:
+      - id: a
+        text: "Passed, narrowly — and the three findings each consumed time the objective has no room to absorb"
+        correct: true
+        correction: >
+          Right, and the narrowness is the story. It came in eight minutes
+          under, and 18 minutes went on a missing KMS grant, 26 on a secret
+          that was not replicated, and an hour on a TTL nobody had lowered. Any
+          one of those recurring alongside a slower restore fails the objective.
+          The three actions — replicate the grant, replicate secrets, lower the
+          TTL permanently — cost almost nothing and buy back most of the margin.
+      - id: b
+        text: "Passed — the objective was met, so no action is required"
+        correct: false
+        correction: >
+          It was met with eight minutes to spare, by luck rather than design.
+          A test that finds three defects and passes anyway is reporting that
+          the margin absorbed them, not that they do not exist.
+      - id: c
+        text: "Failed — three findings means the plan does not work"
+        correct: false
+        correction: >
+          Too harsh, and it discourages the next test. The environment came up
+          and served traffic inside the objective; a first test that finds three
+          fixable defects is a successful test.
+      - id: d
+        text: "Inconclusive — the manual fixes mean the RTO was not really measured"
+        correct: false
+        correction: >
+          The manual fixes are exactly what a real recovery would involve, and
+          including them is what makes 3h 52m an honest number rather than an
+          optimistic one.
+
+  - id: takeaway
+    kind: takeaway
+    title: The answer for the board
+    body: >
+      Pilot light, satisfying the RPO with replication and the RTO with
+      infrastructure as code. Backups copied cross-Region and locked so a
+      compromised administrator cannot reach them. And a measured number with a
+      date, which is what makes it an answer rather than an intention. Below is
+      the backup configuration.
+    snippet:
+      lang: yaml
+      filename: dr-backup.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: Production backups — cross-Region, locked, tag-selected.
+
+        Resources:
+          ProductionVault:
+            Type: AWS::Backup::BackupVault
+            Properties:
+              BackupVaultName: production
+              # Compliance mode: not even root can delete a recovery point or
+              # shorten retention once the grace period expires. Irreversible,
+              # so the numbers below must be right before this is committed.
+              LockConfiguration:
+                MinRetentionDays: 35
+                MaxRetentionDays: 2555
+                ChangeableForDays: 3
+
+          # A vault in a second Region. The copy action below is what turns
+          # accident recovery into disaster recovery.
+          DrVault:
+            Type: AWS::Backup::BackupVault
+            Properties: { BackupVaultName: production-dr }
+
+          BackupPlan:
+            Type: AWS::Backup::BackupPlan
+            Properties:
+              BackupPlan:
+                BackupPlanName: production
+                BackupPlanRule:
+                  - RuleName: daily
+                    TargetBackupVault: !Ref ProductionVault
+                    ScheduleExpression: 'cron(0 3 ? * * *)'
+                    StartWindowMinutes: 60
+                    CompletionWindowMinutes: 180
+                    Lifecycle: { DeleteAfterDays: 35 }
+                    CopyActions:
+                      - DestinationBackupVaultArn: !GetAtt DrVault.Arn
+                        Lifecycle: { DeleteAfterDays: 35 }
+
+                  - RuleName: monthly
+                    TargetBackupVault: !Ref ProductionVault
+                    ScheduleExpression: 'cron(0 4 1 * ? *)'
+                    Lifecycle:
+                      # Cold storage has a 90-day minimum, billed whether or
+                      # not you delete earlier. Transitioning at 90 and
+                      # deleting at 2555 is arithmetic that works.
+                      MoveToColdStorageAfterDays: 90
+                      DeleteAfterDays: 2555
+
+          # Tag-based: a database created next month is protected without
+          # anyone remembering, which explicit ARN lists never achieve.
+          BackupSelection:
+            Type: AWS::Backup::BackupSelection
+            Properties:
+              BackupPlanId: !Ref BackupPlan
+              BackupSelection:
+                SelectionName: tagged-production
+                IamRoleArn: !GetAtt BackupRole.Arn
+                ListOfTags:
+                  - ConditionType: STRINGEQUALS
+                    ConditionKey: Backup
+                    ConditionValue: production
+
+          # Lowered permanently, not during an incident. During an incident
+          # the old TTL is already cached everywhere.
+          FailoverRecord:
+            Type: AWS::Route53::RecordSet
+            Properties:
+              Name: app.example.com
+              Type: A
+              TTL: 60
+              Failover: PRIMARY
+              SetIdentifier: primary
+              HealthCheckId: !Ref PrimaryHealthCheck

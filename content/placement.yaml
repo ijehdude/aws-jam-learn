@@ -1,0 +1,20 @@
+# Placement diagnostic configuration (PRD §F1).
+#
+# Five fixed anchors — one per domain plus one general — then fifteen items
+# drawn adaptively from whichever module the answers leave most uncertain.
+#
+# Anchors are medium difficulty and broadly diagnostic, drawn from different
+# modules so the first five questions already spread across the curriculum.
+# An item only a specialist gets right tells you nothing useful on question one.
+length: 20
+anchors:
+  - id: sec-explicit-deny-01
+    probes: secure
+  - id: fund-az-definition-01
+    probes: resilient
+  - id: mon-lb-static-ip-01
+    probes: performant
+  - id: comp-spot-batch-03
+    probes: cost
+  - id: db-multiaz-vs-replica-01
+    probes: general

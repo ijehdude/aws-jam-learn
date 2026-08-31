@@ -1,0 +1,84 @@
+---
+slug: block-file-object
+title: Block, file or object
+summary: The three storage shapes, why the access pattern decides between them, and the mistake of choosing on data volume.
+estimatedMinutes: 12
+concepts: [storage-decision, instance-store, efs, durability]
+---
+
+There are three ways to store bytes on AWS, and choosing between them is not about how much data you have. It is about **how it is reached**.
+
+<Diagram id="storage-decision" />
+
+## The three shapes
+
+**Block** — EBS and instance store. The machine sees a raw device, puts a filesystem on it, and modifies bytes in place. One machine at a time.
+
+**File** — EFS and FSx. A filesystem exists on the network. Many machines mount it and see the same directory tree, with POSIX semantics: permissions, locks, partial writes.
+
+**Object** — S3. Data is written and read as a whole thing, addressed by a key over HTTP. There is no partial write, no filesystem, no mounting.
+
+<Callout type="gotcha">
+The most expensive storage mistake is choosing on volume. "We have a petabyte, so we need something big" leads people to S3 when the workload actually edits records in place — and then to a rewrite. A petabyte read whole belongs in S3; a gigabyte edited in place belongs on EBS.
+</Callout>
+
+## Durability and availability are different promises
+
+<Compare
+  columns={['Durability', 'Availability']}
+  rows={[
+    { label: 'The question', values: ['Does the data still exist?', 'Can I reach it right now?'] },
+    { label: 'S3 Standard', values: ['99.999999999% — eleven nines', '99.99%'] },
+    { label: 'S3 One Zone-IA', values: ['Eleven nines *within one zone*', '99.5% — and zero if that zone is out'] },
+    { label: 'EBS volume', values: ['99.8-99.9% annual failure protection', 'Tied to one Availability Zone'] },
+    { label: 'Instance store', values: ['None — it is gone when the instance stops', 'While the instance runs'] },
+    { label: 'What improves it', values: ['Replication, versioning, backups', 'More zones, more Regions'] },
+  ]}
+  chooseWhen={[
+    'You are asked "could we lose this?" — the answer is about replication and versioning.',
+    'You are asked "could we be unable to read this for an hour?" — the answer is about zones.',
+  ]}
+/>
+
+Eleven nines of durability is not a promise you will always be able to *read* the object. One Zone-IA has the same durability guarantee as Standard within its zone, and disappears entirely when that zone is unavailable.
+
+<Callout type="security">
+Durability does not protect against deletion. Eleven nines describes hardware failure; it says nothing about a script with `s3:DeleteObject` and a bad loop. Versioning plus MFA Delete is what makes a delete recoverable.
+</Callout>
+
+## Instance store is the one people get wrong
+
+Instance store is physically attached NVMe. It is the fastest storage available and it has no durability at all.
+
+The trap is that it is lost when the instance **stops**, not only when it terminates. A stop-start moves the instance to different hardware, and the data does not follow.
+
+<Compare
+  columns={['Instance store', 'EBS gp3']}
+  rows={[
+    { label: 'Latency', values: ['Microseconds — it is local NVMe', 'Sub-millisecond, over the network'] },
+    { label: 'Survives instance stop', values: ['No', 'Yes'] },
+    { label: 'Survives termination', values: ['No', 'Yes, if DeleteOnTermination is false'] },
+    { label: 'Snapshot', values: ['Not possible', 'Yes, to S3'] },
+    { label: 'Cost', values: ['Included in the instance price', 'Billed per GB-month'] },
+    { label: 'Detach and reattach elsewhere', values: ['No', 'Yes, within the zone'] },
+  ]}
+  chooseWhen={[
+    'The data is a cache, a scratch space, or a replica that can be rebuilt — and speed is the point.',
+    'The data must survive the instance. Which is nearly always.',
+  ]}
+/>
+
+<Decision
+  question="A team stores uploaded PDFs on an EBS volume attached to a single web server, and wants a second server for availability. What should change?"
+  options={[
+    { id: 'a', text: 'Attach the same EBS volume to both instances using Multi-Attach' },
+    { id: 'b', text: 'Move the PDFs to S3 and have both servers read from it' },
+    { id: 'c', text: 'Move the PDFs to EFS and mount it on both servers' },
+  ]}
+  answer="b"
+  reveal="(a) is technically possible on io2 volumes and it needs a cluster-aware filesystem to avoid corruption — two ordinary Linux servers writing the same ext4 will destroy it. (c) works, and it is paying for POSIX semantics that uploaded PDFs do not need. (b) is the right shape: files that are written whole and read whole are the definition of object storage, and it removes the availability problem entirely rather than distributing it — S3 is already Regional, so neither server holds anything that needs protecting."
+/>
+
+## The decision this enables
+
+Given any "where should this live?", you can now answer with one question — **who reaches it, and do they modify parts of it?** — instead of reasoning about size.

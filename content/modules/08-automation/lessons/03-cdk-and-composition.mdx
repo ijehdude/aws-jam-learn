@@ -1,0 +1,85 @@
+---
+slug: cdk-and-composition
+title: CDK and composition
+summary: What a general-purpose language buys you over YAML, what it costs, and how to keep a large estate consistent.
+estimatedMinutes: 11
+concepts: [cdk, cloudformation, nested-stack, stack-set]
+---
+
+The CDK generates CloudFormation from TypeScript, Python, Java or Go. Everything from the previous lesson still applies — change sets, drift, rollback — because the output is still a template.
+
+What changes is what you can express while writing it.
+
+## What a language buys
+
+<Compare
+  columns={['CloudFormation YAML', 'CDK']}
+  rows={[
+    { label: 'Loops', values: ['Copy and paste, or a macro', 'A for loop'] },
+    { label: 'Types', values: ['Discovered at deploy time', 'Caught by the compiler'] },
+    { label: 'Reuse', values: ['Nested stacks and modules', 'A class, published as a package'] },
+    { label: 'Sensible defaults', values: ['You write every property', 'Constructs supply them — often better than yours'] },
+    { label: 'Reviewability', values: ['The diff is the infrastructure', 'The diff is the code; `cdk diff` shows the infrastructure'] },
+    { label: 'Onboarding', values: ['Read the template', 'Read the code, then learn the construct library'] },
+  ]}
+  chooseWhen={[
+    'A small estate, a team without strong programming habits, or a template that will be read more than written.',
+    'Repeated patterns, several environments, or a platform team publishing a paved road for others.',
+  ]}
+/>
+
+<Callout type="gotcha">
+An L2 construct is opinionated on your behalf. `new s3.Bucket(this, 'Data')` blocks public access, enables encryption and sets the removal policy to retain — which is excellent until you assume a property is set and it is not. Run `cdk synth` and read the template the first time you use a construct; it is the only way to know what you actually asked for.
+</Callout>
+
+## The three construct levels
+
+- **L1** — a one-to-one mapping of a CloudFormation resource. `CfnBucket`. Verbose and total control.
+- **L2** — a curated resource with defaults and helper methods. `Bucket`. This is where most code should live.
+- **L3 (patterns)** — several resources composed into a solution. `ApplicationLoadBalancedFargateService` creates a VPC, a cluster, a load balancer, a service and a task definition from a handful of lines.
+
+L3 is where a proof of concept goes from days to an afternoon, and where a production system acquires infrastructure nobody chose. Read the synth.
+
+## Keeping an estate consistent
+
+Three tools, three scopes:
+
+<Compare
+  columns={['Nested stacks', 'StackSets', 'A published construct library']}
+  rows={[
+    { label: 'Scope', values: ['One environment', 'Many accounts and Regions', 'Many teams'] },
+    { label: 'Enforces consistency by', values: ['Sharing a template', 'Deploying the same stack everywhere', 'Sharing the code that generates it'] },
+    { label: 'Rollout of a change', values: ['One stack update', 'Staged, with a failure tolerance', 'Each team upgrades a package version'] },
+    { label: 'Teams can deviate', values: ['Via parameters only', 'Via parameter overrides', 'Freely — it is a library, not a policy'] },
+  ]}
+  chooseWhen={[
+    'One environment instantiates the same pattern several times.',
+    'A baseline — logging, guardrails, roles — must exist identically in every account.',
+    'A platform team wants a paved road that teams choose rather than a cage they cannot leave.',
+  ]}
+/>
+
+<Callout type="security">
+A construct library is not a guardrail. Teams can bypass it by writing their own template. If something must hold, it belongs in an SCP or a Config rule; the library makes the right thing easy, and the policy makes the wrong thing impossible. Both, not either.
+</Callout>
+
+## The bootstrap, and the thing it hides
+
+`cdk bootstrap` creates a staging bucket, an ECR repository and a set of roles in each account and Region you deploy to. Those roles are powerful by design — they are what actually creates your infrastructure.
+
+Two consequences worth knowing before an audit asks: the bootstrap roles are a privilege boundary in their own right, and the qualifier lets you run separate bootstrap stacks if different pipelines should not share them.
+
+<Decision
+  question="A team wants to define the same three-tier stack for twelve customer environments, with different sizes and domain names. Which approach?"
+  options={[
+    { id: 'a', text: 'One CDK construct, instantiated twelve times with different props' },
+    { id: 'b', text: 'A StackSet deploying one template to twelve accounts' },
+    { id: 'c', text: 'Twelve copies of a YAML template with the values edited' },
+  ]}
+  answer="a"
+  reveal="(c) is twelve places for the next change to be applied eleven times. (b) is the right tool for a different problem — StackSets deploy a *baseline* across accounts, and here the environments differ meaningfully rather than being identical. (a) fits: a construct takes size and domain as props, the twelve instantiations are twelve lines, and a change to the pattern is one commit that every environment picks up on its next deploy. If the twelve were in twelve separate accounts you would combine both — a construct for the shape, a pipeline per account for the deploy."
+/>
+
+## The decision this enables
+
+You can tell when a language is earning its complexity — repetition, several environments, a shared pattern — and when a template that anyone can read without installing anything is the better artifact.

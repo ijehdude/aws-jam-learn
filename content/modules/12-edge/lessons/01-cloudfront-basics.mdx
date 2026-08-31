@@ -1,0 +1,95 @@
+---
+slug: cloudfront-basics
+title: What CloudFront actually does
+summary: Three benefits, only one of which is caching, and why a CDN in front of dynamic content is still worth it.
+estimatedMinutes: 11
+concepts: [cloudfront, edge-location, cache-behaviour]
+---
+
+CloudFront is usually described as "a CDN that caches things". That is one of three things it does, and often not the most valuable.
+
+## The three benefits
+
+**Caching.** A hit is served from the edge and never reaches the origin. This is the obvious one.
+
+**TLS termination at the edge.** The handshake completes with a point of presence a few milliseconds away rather than a Region a hundred milliseconds away. For a connection needing several round trips, that is most of the perceived latency — and it applies to entirely uncacheable content.
+
+**The AWS backbone.** Once traffic reaches an edge location it travels AWS's network rather than the public internet, which is measurably faster and more consistent.
+
+<Callout type="gotcha">
+The second and third benefits explain why CloudFront in front of a dynamic, uncacheable API is still worth it. Teams frequently skip a CDN because "nothing is cacheable" and leave the latency improvement on the table.
+</Callout>
+
+## Origins and behaviours
+
+An **origin** is where content comes from — an S3 bucket, a load balancer, any HTTP server. A **cache behaviour** matches a path pattern and decides which origin serves it and how it is cached.
+
+Behaviours are evaluated in order, first match wins, with a default at the end. That is what lets one distribution serve a static site from S3 and an API from an ALB.
+
+<Snippet
+  lang="text"
+  filename="behaviours.txt"
+  code={`Distribution: example.com
+
+  /api/*        → ALB origin      cache: disabled
+                                  forward: all headers, cookies, query strings
+
+  /static/*     → S3 origin       cache: 1 year
+                                  forward: nothing
+                                  (filenames are content-hashed, so a change
+                                   is a new URL and invalidation is unnecessary)
+
+  /images/*     → S3 origin       cache: 1 day
+                                  forward: the Accept header only
+                                  (so WebP and JPEG are cached separately
+                                   and nothing else fragments the cache)
+
+  Default (*)   → ALB origin      cache: 5 minutes
+                                  forward: nothing
+
+Order matters. A default-first configuration would swallow everything.`}
+/>
+
+## Cacheability is a decision, not a property
+
+Most "uncacheable" content is uncacheable because of how it is served, not what it is.
+
+<Compare
+  columns={['Makes caching impossible', 'Makes caching work']}
+  rows={[
+    { label: 'Cookies', values: ['Forwarding all cookies — every session is a unique key', 'Forward only the cookies that change the response'] },
+    { label: 'Query strings', values: ['Forwarding all — tracking parameters fragment the cache', 'Forward only those that select content'] },
+    { label: 'Headers', values: ['Forwarding all — User-Agent alone gives thousands of keys', 'Forward the few that vary the response'] },
+    { label: 'Personalisation', values: ['Rendering the username into the page', 'Cache the shell; fetch the personal bit separately'] },
+    { label: 'TTL', values: ['No cache headers, so nothing is cached', 'An explicit Cache-Control, even a short one'] },
+  ]}
+  chooseWhen={[
+    'You want a 2% hit rate and an expensive origin.',
+    'Every forwarded value should have a reason. The default is to forward nothing.',
+  ]}
+/>
+
+<Callout type="cost">
+Data transfer out of CloudFront is cheaper per gigabyte than out of S3 or an ALB, and transfer *from your origin to CloudFront* is free. On a bucket serving public assets directly to the internet, putting CloudFront in front reduces the bill even before a single cache hit.
+</Callout>
+
+## Invalidation is a last resort
+
+Invalidating a path clears it from every edge location. It is slow, the first thousand paths a month are free and the rest are billed, and it is almost always a sign of a versioning problem.
+
+The alternative: **content-hashed filenames**. `app.9f2c4a.js` changes name whenever it changes content, so a deployment publishes new URLs and the old ones expire naturally. Set a one-year TTL and never invalidate anything.
+
+<Decision
+  question="A team fronts an entirely dynamic, personalised API with CloudFront and configures it to forward all headers, cookies and query strings. What have they built?"
+  options={[
+    { id: 'a', text: 'A sensible setup — dynamic content cannot be cached anyway' },
+    { id: 'b', text: 'A proxy with a near-zero hit rate, which still gains edge TLS and the backbone' },
+    { id: 'c', text: 'A misconfiguration that will serve one user’s data to another' },
+  ]}
+  answer="b"
+  reveal="(c) is the fear that stops people trying this, and forwarding everything is precisely what makes it safe — every request has a unique cache key, so no response is ever shared. (a) treats the outcome as inevitable when much of it is a decision: forwarding all cookies is what guarantees a zero hit rate. (b) is what they have, and it is genuinely worth having: TLS terminates at the edge and the rest of the journey rides the AWS backbone. Then narrow the forwarded values one at a time and some of it becomes cacheable after all."
+/>
+
+## The decision this enables
+
+You can look at a CloudFront configuration and predict its hit rate from the cache key alone — and you know that a low hit rate does not mean the CDN is pointless.

@@ -1,0 +1,949 @@
+# Module 11 — Serverless Architecture.
+
+- id: srv-fanout-queue-01
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [sqs, sns, event-driven]
+  difficulty: medium
+  stem: >
+    An order event must be seen by billing, warehouse and analytics. A
+    developer attaches all three services as consumers of one SQS queue. What
+    actually happens?
+  options:
+    - id: a
+      text: "Each order is processed by exactly one of the three, roughly at random"
+      correct: true
+      why: >
+        A queue delivers each message once. Three consumers compete for
+        messages, so about a third of orders reach each service — and it looks
+        correct in testing with one consumer running.
+    - id: b
+      text: "Each service processes every order"
+      correct: false
+      why: >
+        That describes a topic. A queue is a work distributor, not a broadcaster.
+      constraint_flip: >
+        This is exactly right once the design becomes a topic with a queue per
+        consumer — which is the fix.
+    - id: c
+      text: "SQS rejects the second and third consumer"
+      correct: false
+      why: >
+        SQS accepts any number of consumers, which is precisely why this
+        mistake ships.
+      constraint_flip: >
+        A refusal does occur with FIFO queues in one respect — messages in the
+        same group are not delivered to a second consumer until the first
+        completes, which is ordering rather than rejection.
+    - id: d
+      text: "Messages are duplicated to each consumer automatically"
+      correct: false
+      why: >
+        SQS duplicates messages only through at-least-once redelivery, not to
+        fan out across consumers.
+      constraint_flip: >
+        At-least-once duplication is real and is why idempotency is mandatory —
+        a different problem in the same service.
+  explanation: >
+    The durable fan-out shape is a topic, then a queue per consumer. It keeps
+    the buffering while giving each service its own copy, its own backlog and
+    its own dead-letter queue.
+  reference:
+    - label: "Amazon SNS fanout to SQS"
+      url: "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html"
+  variants: 3
+
+- id: srv-async-discard-02
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [lambda-pattern, dlq]
+  difficulty: hard
+  stem: >
+    An S3 upload invokes a Lambda function asynchronously. The function fails
+    for a subset of files. The team discovers it weeks later from a customer
+    report. What was missing?
+  options:
+    - id: a
+      text: "An on-failure destination or dead-letter queue on the function"
+      correct: true
+      why: >
+        Asynchronous invocation retries twice and then discards the event
+        silently, with no record that it existed. A destination captures it
+        with the error context, and an alarm makes it visible in minutes.
+    - id: b
+      text: "S3 event notification retries"
+      correct: false
+      why: >
+        S3 hands the event to Lambda and its responsibility ends. The retry
+        behaviour belongs to asynchronous invocation.
+      constraint_flip: >
+        S3 delivery does matter when the notification never arrives at all —
+        usually a missing permission or an overlapping notification
+        configuration.
+    - id: c
+      text: "A longer function timeout"
+      correct: false
+      why: >
+        That might fix whatever caused the failures and does nothing about the
+        events already lost.
+      constraint_flip: >
+        Timeout is the right suspect when failures correlate with large files
+        and the logs stop mid-processing.
+    - id: d
+      text: "Reserved concurrency to prevent throttling"
+      correct: false
+      why: >
+        Throttled asynchronous invocations are retried rather than discarded
+        immediately, and nothing indicates throttling here.
+      constraint_flip: >
+        Reserved concurrency is exactly right when a function is starving other
+        functions or overwhelming a downstream database.
+  explanation: >
+    Each invocation pattern loses work differently. Synchronous returns the
+    error; event source mappings return the message to the queue; asynchronous
+    discards it after two retries unless a destination is configured.
+  reference:
+    - label: "Lambda asynchronous invocation"
+      url: "https://docs.aws.amazon.com/lambda/latest/dg/invocation-async.html"
+  variants: 2
+
+- id: srv-visibility-timeout-03
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [sqs, idempotency, lambda-pattern]
+  difficulty: hard
+  stem: >
+    A Lambda function consuming from SQS takes about 90 seconds per message.
+    The queue's visibility timeout is 60 seconds. Records are being written
+    twice. Why?
+  options:
+    - id: a
+      text: "The message becomes visible again before processing finishes, so a second consumer picks it up"
+      correct: true
+      why: >
+        Visibility timeout must exceed processing time — the guidance is at
+        least six times the function timeout. At 60 seconds for 90 seconds of
+        work, every message is delivered again while the first attempt is still
+        running.
+    - id: b
+      text: "SQS standard queues always deliver twice"
+      correct: false
+      why: >
+        At-least-once means duplicates are possible, not that they are routine.
+        A duplicate on every message points at a configuration fault.
+      constraint_flip: >
+        At-least-once is the right explanation for *occasional* duplicates,
+        which is why idempotency is mandatory regardless of this setting.
+    - id: c
+      text: "The function's reserved concurrency is too high"
+      correct: false
+      why: >
+        Concurrency governs how many messages are processed in parallel, not
+        whether the same message is delivered twice.
+      constraint_flip: >
+        High concurrency is the right diagnosis when a downstream database is
+        being overwhelmed by a backlog draining at once.
+    - id: d
+      text: "The DLQ's maxReceiveCount is set too high"
+      correct: false
+      why: >
+        maxReceiveCount decides when a message moves to the DLQ after repeated
+        failures. It does not cause redelivery during successful processing.
+      constraint_flip: >
+        maxReceiveCount is exactly what to check when poison messages are being
+        retried far too many times before being set aside.
+  explanation: >
+    Set visibility timeout to at least six times the function timeout. Then
+    make the consumer idempotent anyway, because at-least-once delivery means
+    duplicates remain possible.
+  reference:
+    - label: "SQS visibility timeout"
+      url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html"
+  variants: 2
+
+- id: srv-fifo-group-04
+  type: tradeoff
+  module: serverless
+  domain: performant
+  concepts: [sqs-fifo, idempotency, event-driven]
+  difficulty: medium
+  priority: latency
+  stem: >
+    A payment service must process each customer's transactions in order. There
+    are 500 customers and about 10 transactions per second in total. Throughput
+    and latency matter.
+  options:
+    - id: a
+      text: "SQS FIFO with the customer id as the message group id"
+      correct: true
+      why: >
+        Ordering is guaranteed within a message group and different groups
+        process in parallel, so 500 customers proceed concurrently while each
+        customer's transactions stay ordered.
+    - id: b
+      text: "SQS FIFO with a single fixed message group id"
+      correct: false
+      why: >
+        That gives strict global ordering at one message at a time — 500
+        customers queued behind each other for a guarantee nobody asked for.
+      constraint_flip: >
+        A single group is right when the requirement genuinely is global
+        ordering — a ledger where every entry must follow the previous one.
+    - id: c
+      text: "A standard SQS queue with sequence numbers the consumer sorts on"
+      correct: false
+      why: >
+        A consumer cannot sort messages it has not received yet, and buffering
+        to reorder has no bound on how long it must wait.
+      constraint_flip: >
+        Sequence numbers are useful for *detecting* out-of-order or missing
+        messages, which is a monitoring technique rather than an ordering
+        mechanism.
+    - id: d
+      text: "Kinesis with the customer id as the partition key"
+      correct: false
+      why: >
+        It would work, and it brings shards, iterator age and replay for a
+        workload that needs none of them.
+      constraint_flip: >
+        Kinesis becomes the right answer once several consumers need the same
+        ordered data, or replay is a requirement.
+  explanation: >
+    The message group id is the deciding detail. Use the entity — customer,
+    order, account — so ordering is per entity and throughput scales with the
+    number of entities.
+  reference:
+    - label: "SQS FIFO queues"
+      url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues.html"
+  variants: 2
+
+- id: srv-idempotency-05
+  type: mcq
+  module: serverless
+  domain: resilient
+  concepts: [idempotency, sqs]
+  difficulty: medium
+  stem: >
+    Why is idempotency mandatory rather than optional in an SQS-based consumer?
+  options:
+    - id: a
+      text: "Standard queues guarantee at-least-once delivery, so duplicates are expected behaviour"
+      correct: true
+      why: >
+        Network partitions, visibility timeouts expiring mid-processing and a
+        consumer crashing after the work but before the delete all produce
+        duplicates. None is a bug.
+    - id: b
+      text: "Because SQS may reorder messages"
+      correct: false
+      why: >
+        Reordering is a real property of standard queues and is a different
+        problem from duplicate processing.
+      constraint_flip: >
+        Ordering is exactly the concern that selects a FIFO queue — and FIFO
+        also gives exactly-once within a five-minute window, which reduces but
+        does not remove the need for idempotency.
+    - id: c
+      text: "Because Lambda retries failed invocations twice"
+      correct: false
+      why: >
+        That is asynchronous invocation. An event source mapping from SQS
+        behaves differently, returning the message to the queue.
+      constraint_flip: >
+        Asynchronous retry is the right explanation for duplicates when the
+        trigger is S3, SNS or EventBridge rather than a queue.
+    - id: d
+      text: "Because messages can exceed the 256 KB limit and are split"
+      correct: false
+      why: >
+        Large payloads are handled by storing them in S3 and passing a pointer.
+        Nothing is split into duplicate messages.
+      constraint_flip: >
+        The 256 KB limit is genuinely the constraint that sends large payloads
+        to S3 with a reference in the message — the claim-check pattern.
+  explanation: >
+    Design the operation so a repeat is harmless: a set rather than an
+    increment, a conditional write, or an idempotency key recorded before the
+    work with a TTL.
+  reference:
+    - label: "SQS at-least-once delivery"
+      url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html"
+  variants: 2
+
+- id: srv-step-functions-06
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [step-functions, lambda-pattern]
+  difficulty: medium
+  stem: >
+    An order process charges a card, reserves stock, books a courier and emails
+    the customer. Stock reservation sometimes takes twenty minutes to confirm.
+    It is currently one Lambda function. What replaces it?
+  options:
+    - id: a
+      text: "A Step Functions state machine with a wait state and a compensating refund path"
+      correct: true
+      why: >
+        The compensating action becomes an explicit state, each run has a
+        visible execution history, and a Wait state costs nothing while it
+        waits — which is the specific thing a function cannot do.
+    - id: b
+      text: "Raise the Lambda timeout to accommodate the reservation"
+      correct: false
+      why: >
+        Fifteen minutes is the hard ceiling, and you would be paying for a
+        function sleeping for twenty.
+      constraint_flip: >
+        Raising the timeout is the right fix when the work genuinely takes
+        several minutes of *compute* and is comfortably inside the limit.
+    - id: c
+      text: "Split it into four functions chained by SQS queues"
+      correct: false
+      why: >
+        It puts orchestration in the wiring. With no shared view of the run,
+        when stock fails after the card is charged nothing knows to refund.
+      constraint_flip: >
+        Chained queues are right when the steps are genuinely independent and
+        no compensation is needed — a pipeline rather than a transaction.
+    - id: d
+      text: "Move the process to an ECS task with no time limit"
+      correct: false
+      why: >
+        It removes the ceiling and keeps the retries, the error paths and the
+        state in code, with no execution history per order.
+      constraint_flip: >
+        A long-running task is right when the work is continuous compute rather
+        than orchestration punctuated by waiting.
+  explanation: >
+    A function doing retries, waiting, branching and compensation is doing
+    orchestration. Step Functions makes that visible, free to wait, and able to
+    run for up to a year.
+  reference:
+    - label: "AWS Step Functions"
+      url: "https://docs.aws.amazon.com/step-functions/latest/dg/welcome.html"
+  variants: 2
+
+- id: srv-api-timeout-07
+  type: fill
+  module: serverless
+  domain: performant
+  concepts: [api-gateway, lambda-pattern]
+  difficulty: medium
+  stem: >
+    What is the maximum integration timeout for API Gateway, in seconds?
+  unit: seconds
+  constraint_flip: >
+    Behind an Application Load Balancer the equivalent limit is configurable up
+    to several minutes, which is one reason a long-running synchronous endpoint
+    sometimes moves off API Gateway. The better answer is usually to make the
+    operation asynchronous rather than to find a front door with a longer
+    ceiling.
+  answer:
+    accept: ["29", "twenty nine", "twenty-nine"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "900"
+        why: >
+          900 seconds is Lambda's fifteen-minute maximum. Behind a synchronous
+          API only the first 29 seconds are available.
+        constraint_flip: >
+          900 is the right number when the function is invoked asynchronously
+          or from an event source mapping, where no HTTP client is waiting.
+      - value: "30"
+        why: >
+          Close, and the documented limit is 29 seconds — the distinction
+          matters when a client timeout is being set just above it.
+  explanation: >
+    29 seconds, and it cannot be raised. Anything longer must become
+    asynchronous: return a 202 with a job id and let the client poll or receive
+    a callback.
+  reference:
+    - label: "API Gateway quotas"
+      url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html"
+  variants: 2
+
+- id: srv-firehose-08
+  type: tradeoff
+  module: serverless
+  domain: cost
+  concepts: [firehose, kinesis, event-driven]
+  difficulty: easy
+  priority: operational-effort
+  stem: >
+    Clickstream events must land in S3 for a data lake. There is no processing
+    requirement and no replay requirement. Keeping ongoing effort low is the
+    priority.
+  options:
+    - id: a
+      text: "Kinesis Data Firehose delivering directly to S3"
+      correct: true
+      why: >
+        It buffers, optionally converts to Parquet, partitions by time and
+        delivers, with no consumer code to write, deploy or maintain.
+    - id: b
+      text: "Kinesis Data Streams with a Lambda consumer writing to S3"
+      correct: false
+      why: >
+        It means writing and maintaining a consumer, plus the batching logic,
+        to do what a managed service already does.
+      constraint_flip: >
+        A Data Stream becomes right the moment replay or a second independent
+        consumer is required — and Firehose can then be attached as one of
+        those consumers.
+    - id: c
+      text: "SQS with a Lambda consumer writing to S3"
+      correct: false
+      why: >
+        Same maintenance burden, and it produces many small S3 objects unless
+        you also write the batching.
+      constraint_flip: >
+        A queue is right when each event needs individual processing with
+        retries rather than bulk delivery.
+    - id: d
+      text: "Write directly to S3 from the application"
+      correct: false
+      why: >
+        One object per event is expensive in requests and produces a data lake
+        of tiny files that query badly.
+      constraint_flip: >
+        Direct writes are fine when events are already batched by the producer
+        — an hourly export rather than a clickstream.
+  explanation: >
+    "Get this into S3" is Firehose. Data Streams is for replay, independent
+    consumers and per-key ordering, and the two compose when both are needed.
+  reference:
+    - label: "Amazon Data Firehose"
+      url: "https://docs.aws.amazon.com/firehose/latest/dev/what-is-this-service.html"
+  variants: 2
+
+- id: srv-dlq-alarm-09
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [dlq, sqs, observability]
+  difficulty: medium
+  stem: >
+    A review finds a dead-letter queue configured on every queue and no alarms
+    on any of them. What is the finding?
+  options:
+    - id: a
+      text: "The DLQs give false confidence — without an alarm on depth, failures accumulate unseen"
+      correct: true
+      why: >
+        The whole purpose of a DLQ is to reveal failures nobody has noticed. An
+        unmonitored one makes the team believe failures are handled while they
+        collect in a queue nobody opens.
+    - id: b
+      text: "No finding — DLQs are inspected during incidents"
+      correct: false
+      why: >
+        That reverses the causality. You inspect a DLQ during an incident you
+        already know about; the DLQ exists to tell you about the ones you do
+        not.
+      constraint_flip: >
+        Inspection-on-incident is adequate for a diagnostic queue that
+        deliberately captures samples rather than failures.
+    - id: c
+      text: "The DLQs should be replaced with Lambda on-failure destinations"
+      correct: false
+      why: >
+        A different mechanism with exactly the same gap if it is not monitored.
+      constraint_flip: >
+        On-failure destinations are the right mechanism for *asynchronous*
+        invocation, where a queue DLQ does not apply.
+    - id: d
+      text: "Every queue having a DLQ is excessive; only critical queues need one"
+      correct: false
+      why: >
+        A DLQ costs almost nothing and is the only way a poison message becomes
+        visible. Having them everywhere is correct.
+      constraint_flip: >
+        Selective DLQs are reasonable where redelivery is genuinely harmless
+        and infinite — a metrics pipeline where a lost sample costs nothing.
+  explanation: >
+    Alarm on ApproximateNumberOfMessagesVisible greater than zero. And prefer
+    age-of-oldest-message over depth as a backlog alarm — a large queue
+    draining quickly is healthy.
+  reference:
+    - label: "SQS dead-letter queues"
+      url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html"
+  variants: 2
+
+- id: srv-service-choice-10
+  type: multi
+  module: serverless
+  domain: performant
+  concepts: [event-driven, sqs, sns, kinesis, eventbridge]
+  difficulty: medium
+  stem: >
+    Select the TWO requirements that specifically call for Kinesis rather than
+    SQS or SNS.
+  options:
+    - id: a
+      text: "A consumer with a bug must be able to re-read the last six hours of events"
+      correct: true
+      why: >
+        A queue deletes a message once processed. A stream retains it for the
+        retention period, so a fixed consumer can re-read from a past position.
+    - id: b
+      text: "A real-time dashboard and a nightly batch job must read the same events at different speeds"
+      correct: true
+      why: >
+        Each stream consumer keeps its own position, so one can sit at the head
+        while another runs an hour behind, neither affecting the other.
+    - id: c
+      text: "Each message must be processed by exactly one worker"
+      correct: false
+      why: >
+        That is precisely what a work queue does, and it is the simpler and
+        cheaper answer.
+      constraint_flip: >
+        SQS is right here — and a stream can be made to behave similarly with
+        consumer coordination, at considerably more effort.
+    - id: d
+      text: "Three services must each receive a copy of every event"
+      correct: false
+      why: >
+        A topic with a queue per consumer does this with less machinery and no
+        shard management.
+      constraint_flip: >
+        Kinesis becomes preferable once those three consumers also need replay
+        or read at very different rates.
+    - id: e
+      text: "A slow consumer must not apply backpressure to the producer"
+      correct: false
+      why: >
+        Any queue provides that buffering. It is not a reason to choose a
+        stream.
+      constraint_flip: >
+        A stream does buffer too, and its distinguishing property is retention
+        after reading rather than the buffering itself.
+  explanation: >
+    Replay and independent consumer positions are what a stream gives you that
+    a queue cannot. If neither is required, a queue or a topic is simpler and
+    cheaper.
+  reference:
+    - label: "Kinesis Data Streams"
+      url: "https://docs.aws.amazon.com/streams/latest/dev/introduction.html"
+  variants: 2
+
+- id: srv-iterator-age-11
+  type: mcq
+  module: serverless
+  domain: resilient
+  concepts: [kinesis, observability]
+  difficulty: hard
+  stem: >
+    Which Kinesis metric most directly indicates that data is about to be lost?
+  options:
+    - id: a
+      text: "GetRecords.IteratorAgeMilliseconds"
+      correct: true
+      why: >
+        It measures how far behind the newest record a consumer is. Once it
+        exceeds the retention period, records expire before being read and are
+        gone silently.
+    - id: b
+      text: "IncomingRecords"
+      correct: false
+      why: >
+        It measures volume arriving, which says nothing about whether anyone is
+        keeping up.
+      constraint_flip: >
+        IncomingRecords is the right metric for capacity planning — deciding
+        how many shards a stream needs.
+    - id: c
+      text: "WriteProvisionedThroughputExceeded"
+      correct: false
+      why: >
+        That indicates producers being throttled, usually from a hot partition
+        key. Records are rejected at write time rather than expiring unread.
+      constraint_flip: >
+        This is exactly the metric for diagnosing a low-cardinality partition
+        key concentrating traffic on one shard.
+    - id: d
+      text: "GetRecords.Success"
+      correct: false
+      why: >
+        It shows that reads are succeeding, not whether they are keeping pace
+        with writes.
+      constraint_flip: >
+        A drop in GetRecords.Success is the right signal that a consumer has
+        stopped entirely — which iterator age would then confirm by climbing.
+  explanation: >
+    Iterator age is the single most important Kinesis alarm and is frequently
+    not configured. A rising value is a consumer falling behind; exceeding
+    retention is silent data loss.
+  reference:
+    - label: "Monitoring Kinesis Data Streams"
+      url: "https://docs.aws.amazon.com/streams/latest/dev/monitoring-with-cloudwatch.html"
+  variants: 2
+
+- id: srv-eventbridge-routing-12
+  type: mcq
+  module: serverless
+  domain: performant
+  concepts: [eventbridge, sns, event-driven]
+  difficulty: medium
+  stem: >
+    Only orders over £10,000 should reach the fraud review service; all orders
+    should reach billing. Which service expresses this most directly?
+  options:
+    - id: a
+      text: "EventBridge, with a rule matching on the amount in the event body"
+      correct: true
+      why: >
+        Content-based routing is what EventBridge is for. One rule sends every
+        order to billing, another matches a numeric condition on the amount and
+        sends only those to fraud review.
+    - id: b
+      text: "SNS with message attribute filters"
+      correct: false
+      why: >
+        Closer than it looks — SNS filtering works on message *attributes* the
+        publisher sets, not on the message body, so the producer must lift the
+        amount into an attribute.
+      constraint_flip: >
+        SNS filtering is right when the producer already sets a small number of
+        attributes and the routing is simple — and it is cheaper at high fan-out.
+    - id: c
+      text: "Two SQS queues, with the producer deciding which to write to"
+      correct: false
+      why: >
+        It puts routing logic in the producer, so adding a third consumer means
+        changing the producer.
+      constraint_flip: >
+        Producer-side routing is reasonable when there are exactly two
+        destinations and the rule will never change.
+    - id: d
+      text: "Kinesis with a partition key derived from the amount"
+      correct: false
+      why: >
+        A partition key decides shard placement, not which consumers receive a
+        record. Every consumer reads every shard.
+      constraint_flip: >
+        Partition keys are exactly the right tool when the requirement is
+        ordering per entity rather than selective delivery.
+  explanation: >
+    EventBridge matches on the event body, so routing changes are a rule change
+    rather than a producer change. That decoupling is the point.
+  reference:
+    - label: "EventBridge event patterns"
+      url: "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html"
+  variants: 2
+
+- id: srv-reserved-concurrency-13
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [lambda-pattern, sqs]
+  difficulty: hard
+  stem: >
+    A backlog builds in an SQS queue. When the consumer function catches up, it
+    opens two thousand database connections and the database becomes
+    unavailable. What prevents this?
+  options:
+    - id: a
+      text: "Reserved concurrency on the function, capping how many run at once"
+      correct: true
+      why: >
+        Reserved concurrency both guarantees and caps. Capping it to what the
+        database's connection pool can absorb means a backlog drains more
+        slowly instead of taking the database down.
+    - id: b
+      text: "Provisioned concurrency, so environments are already warm"
+      correct: false
+      why: >
+        Provisioned concurrency removes cold starts. It does nothing to limit
+        how many run concurrently.
+      constraint_flip: >
+        Provisioned concurrency is right when cold-start latency is on the
+        critical path for a synchronous API.
+    - id: c
+      text: "A larger visibility timeout on the queue"
+      correct: false
+      why: >
+        Visibility timeout prevents duplicate processing. It does not bound
+        parallelism.
+      constraint_flip: >
+        Visibility timeout is exactly the fix when the symptom is duplicate
+        processing rather than overload.
+    - id: d
+      text: "A dead-letter queue so failed messages are set aside"
+      correct: false
+      why: >
+        A DLQ captures failures after the fact. It does not stop the overload
+        that caused them.
+      constraint_flip: >
+        A DLQ is essential regardless, and it is what makes the resulting
+        failures visible rather than silently retried.
+  explanation: >
+    RDS Proxy is the complementary fix — it pools connections so many
+    concurrent functions share few database connections. Reserved concurrency
+    bounds the demand; the proxy absorbs what remains.
+  reference:
+    - label: "Lambda reserved concurrency"
+      url: "https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html"
+  variants: 2
+
+- id: srv-pipeline-order-14
+  type: ordering
+  module: serverless
+  domain: resilient
+  concepts: [event-driven, sns, sqs, dlq]
+  difficulty: medium
+  stem: >
+    Arrange the components of a durable fan-out pipeline in the order an event
+    travels through them.
+  constraint_flip: >
+    For a work queue rather than fan-out, the topic disappears entirely and the
+    producer writes straight to a single queue. The topic exists only because
+    several consumers each need a copy — with one consumer it is a hop that
+    buys nothing.
+  steps:
+    - id: producer
+      text: "The producer publishes one event"
+      why: >
+        It publishes once and knows nothing about who consumes it. That
+        ignorance is what makes adding a consumer free.
+    - id: topic
+      text: "A topic or event bus copies it to each subscriber"
+      why: >
+        This is the step that turns one event into several deliveries. A queue
+        here instead would give each consumer a share rather than a copy.
+    - id: queue
+      text: "Each consumer's own queue buffers its copy"
+      why: >
+        A queue per consumer means a slow one builds a backlog rather than
+        losing deliveries, and a broken one does not affect the others.
+    - id: consumer
+      text: "The consumer processes the message idempotently"
+      why: >
+        At-least-once delivery makes a repeat certain eventually. Idempotency
+        is what stops that becoming a duplicate charge.
+    - id: dlq
+      text: "Repeated failures move to that consumer's dead-letter queue"
+      why: >
+        A poison message becomes visible and attributable to one consumer,
+        rather than being retried invisibly until it expires.
+  explanation: >
+    Topic, then a queue per consumer, then a DLQ per queue. It costs almost
+    nothing and buys independent failure, independent backlog and independent
+    replay.
+  reference:
+    - label: "Fanout to SQS queues"
+      url: "https://docs.aws.amazon.com/sns/latest/dg/sns-sqs-as-subscriber.html"
+  variants: 0
+
+- id: srv-sns-direct-lambda-15
+  type: mcq
+  module: serverless
+  domain: resilient
+  concepts: [sns, sqs, dlq, lambda-pattern]
+  difficulty: medium
+  stem: >
+    Why is an SNS topic delivering directly to a Lambda function riskier than
+    the topic delivering to a queue the function consumes?
+  options:
+    - id: a
+      text: "If the function is throttled or erroring, SNS retries a fixed number of times and the message is then gone"
+      correct: true
+      why: >
+        Nothing is holding the message. A queue in between buffers indefinitely,
+        so a consumer outage becomes a backlog rather than data loss.
+    - id: b
+      text: "SNS cannot invoke Lambda functions directly"
+      correct: false
+      why: >
+        It can, and it is a supported and common pattern — which is why the
+        risk is easy to miss.
+      constraint_flip: >
+        Direct invocation is fine when losing an occasional message genuinely
+        costs nothing — a best-effort notification.
+    - id: c
+      text: "Direct invocation is synchronous, so SNS waits for the function"
+      correct: false
+      why: >
+        SNS invokes Lambda asynchronously. It does not wait.
+      constraint_flip: >
+        Synchronous invocation is what an API Gateway or ALB integration does —
+        and there the caller's timeout becomes the constraint.
+    - id: d
+      text: "The function cannot have a dead-letter queue when invoked by SNS"
+      correct: false
+      why: >
+        It can have an on-failure destination. The gap is the absence of
+        buffering during a sustained outage, not the absence of a DLQ.
+      constraint_flip: >
+        An on-failure destination is exactly what closes the smaller version of
+        this gap, capturing individual failures with their error context.
+  explanation: >
+    A queue between the topic and the consumer converts a consumer outage from
+    lost messages into a backlog. It costs almost nothing and is the difference
+    between degraded and lossy.
+  reference:
+    - label: "SNS message delivery retries"
+      url: "https://docs.aws.amazon.com/sns/latest/dg/sns-message-delivery-retries.html"
+  variants: 2
+
+- id: srv-backlog-alarm-16
+  type: mcq
+  module: serverless
+  domain: resilient
+  concepts: [sqs, observability, dlq]
+  difficulty: medium
+  stem: >
+    Which SQS metric is the better default for alarming on a backlog?
+  options:
+    - id: a
+      text: "ApproximateAgeOfOldestMessage"
+      correct: true
+      why: >
+        It measures the thing that hurts — how long work has been waiting. A
+        large queue draining quickly is healthy; a small queue that has not
+        moved in an hour is not.
+    - id: b
+      text: "ApproximateNumberOfMessagesVisible"
+      correct: false
+      why: >
+        Depth alone cannot distinguish a healthy burst from a stalled consumer,
+        so it produces both false alarms and missed ones.
+      constraint_flip: >
+        Depth is exactly the right metric on a *dead-letter* queue, where
+        anything above zero is a finding regardless of age.
+    - id: c
+      text: "NumberOfMessagesSent"
+      correct: false
+      why: >
+        It measures producer throughput and says nothing about whether
+        consumers are keeping up.
+      constraint_flip: >
+        Send rate is useful for capacity planning and for detecting a producer
+        that has stopped — a different failure worth catching.
+    - id: d
+      text: "ApproximateNumberOfMessagesNotVisible"
+      correct: false
+      why: >
+        That counts messages currently being processed, which is a measure of
+        in-flight work rather than backlog.
+      constraint_flip: >
+        Messages-not-visible is genuinely useful for spotting stuck consumers —
+        a high count that never falls suggests processing that never completes.
+  explanation: >
+    Age of oldest message for backlogs; depth greater than zero for
+    dead-letter queues. The two answer different questions.
+  reference:
+    - label: "SQS CloudWatch metrics"
+      url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html"
+  variants: 2
+
+- id: srv-decoupling-frame-17
+  type: scenario
+  module: serverless
+  domain: resilient
+  concepts: [event-driven, sqs, sns]
+  difficulty: medium
+  stem: >
+    One Lambda function charges a card, reserves stock, records analytics and
+    sends an email, in sequence. A slow email provider is causing orders to
+    fail. What is the minimum change that fixes it?
+  options:
+    - id: a
+      text: "Publish an event and give the email consumer its own queue, so its failure cannot reach the order path"
+      correct: true
+      why: >
+        Email is best-effort and is currently in the critical path. Moving it
+        behind its own queue means a slow provider produces a backlog of
+        emails rather than failed orders.
+    - id: b
+      text: "Increase the function timeout so the email provider has longer to respond"
+      correct: false
+      why: >
+        It makes orders slower rather than more reliable, and the provider will
+        eventually exceed any timeout.
+      constraint_flip: >
+        A longer timeout is right when the slow step genuinely must complete
+        before the operation is meaningful — the card charge, not the email.
+    - id: c
+      text: "Retry the email send inside the function with exponential backoff"
+      correct: false
+      why: >
+        It holds the order open even longer while retrying something that
+        should not block it at all.
+      constraint_flip: >
+        In-function retry with backoff is right for a transient failure in a
+        step that genuinely is on the critical path.
+    - id: d
+      text: "Move all four operations into a Step Functions state machine"
+      correct: false
+      why: >
+        A reasonable larger change, and it does not by itself remove email
+        from the critical path — the state machine would still wait for it.
+      constraint_flip: >
+        Step Functions is the right answer for the *billing and stock* half,
+        where a compensating refund path is genuinely needed.
+  explanation: >
+    Decoupling means a failure in one consumer cannot reach the others. The
+    four consumers have different requirements, and treating them identically
+    is what put a best-effort email in the order path.
+  reference:
+    - label: "Event-driven architectures"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/best-practices-building-data-lake-for-games/event-driven-architecture.html"
+  variants: 2
+
+- id: srv-http-vs-rest-18
+  type: tradeoff
+  module: serverless
+  domain: cost
+  concepts: [api-gateway]
+  difficulty: easy
+  priority: cost
+  stem: >
+    An internal API needs a managed front door with JWT authorisation and
+    nothing else — no API keys, no request validation, no caching. Cost is the
+    priority.
+  options:
+    - id: a
+      text: "An HTTP API"
+      correct: true
+      why: >
+        Roughly 70% cheaper than a REST API, with JWT authorisation built in.
+        The REST features being paid for would all go unused.
+    - id: b
+      text: "A REST API"
+      correct: false
+      why: >
+        It costs considerably more for validation, usage plans, caching and WAF
+        support the requirement explicitly excludes.
+      constraint_flip: >
+        A REST API is right the moment you need request validation from a
+        schema, API keys with usage plans, response caching, or WAF.
+    - id: c
+      text: "An Application Load Balancer with a Lambda target"
+      correct: false
+      why: >
+        An ALB bills hourly whether or not traffic arrives, which is poor value
+        for an internal API with modest usage.
+      constraint_flip: >
+        An ALB becomes cheaper than API Gateway at sustained high request
+        volume, especially when the backend is already containers.
+    - id: d
+      text: "A function URL with IAM authorisation"
+      correct: false
+      why: >
+        Cheapest of all, and it provides no JWT authorisation, no routing and
+        no throttling.
+      constraint_flip: >
+        A function URL is right for a single-purpose webhook receiver where
+        there is genuinely nothing to route and IAM or a shared secret suffices.
+  explanation: >
+    HTTP APIs cover most cases at a fraction of the cost. Choose REST when you
+    need a feature it lacks, and name which one.
+  reference:
+    - label: "Choosing between REST and HTTP APIs"
+      url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-vs-rest.html"
+  variants: 2

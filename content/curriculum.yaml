@@ -1,0 +1,136 @@
+# The full 15-module map (PRD §5). `slug` values are stable identifiers —
+# never rename one after launch.
+#
+# PRD-AMBIGUITY: §8 lint rule 3 demands ≥6 lessons / ≥12 items / ≥1 lab per
+# teaching module, but §14 ships modules across four phases. A build-blocking
+# lint that fails on not-yet-authored modules would make Phase 1 unshippable.
+# Simplest resolution: `status` gates the lint. `authored` modules are held to
+# the full standard; `planned` modules only need a curriculum row, and the lint
+# prints them as an inventory so the gap is never invisible.
+domains:
+  - id: secure
+    name: Design Secure Architectures
+    weight: 0.30
+  - id: resilient
+    name: Design Resilient Architectures
+    weight: 0.26
+  - id: performant
+    name: Design High-Performing Architectures
+    weight: 0.24
+  - id: cost
+    name: Design Cost-Optimized Architectures
+    weight: 0.20
+
+modules:
+  - slug: orientation
+    number: 0
+    title: Orientation & Course Map
+    kind: orientation
+    status: authored
+    phase: 2
+    blurb: How to use CloudForge, the placement diagnostic, and a preview of the Well-Architected pillars.
+  - slug: fundamentals
+    number: 1
+    title: Architecting Fundamentals Review
+    kind: teaching
+    status: authored
+    phase: 2
+    blurb: Regions, AZs and edge locations, infrastructure models, the API surface, shared responsibility, and the six Well-Architected pillars.
+  - slug: account-security
+    number: 2
+    title: Account Security
+    kind: teaching
+    status: authored
+    phase: 2
+    blurb: IAM principals, policy evaluation logic, roles and trust, federation, Organizations, SCPs and permission boundaries.
+  - slug: networking-1
+    number: 3
+    title: Networking, Part 1
+    kind: teaching
+    status: authored
+    phase: 1
+    blurb: CIDR and address planning, VPC anatomy, subnets and AZs, route tables, gateways, and the security group / NACL split.
+  - slug: compute
+    number: 4
+    title: Compute
+    kind: teaching
+    status: authored
+    phase: 2
+    blurb: EC2 families and sizing, purchase options, placement groups, and the Lambda / EC2 / Fargate decision.
+  - slug: storage
+    number: 5
+    title: Storage
+    kind: teaching
+    status: authored
+    phase: 2
+    blurb: EBS and instance store, EFS versus FSx, S3 classes and lifecycle, and the migration toolchain.
+  - slug: databases
+    number: 6
+    title: Database Services
+    kind: teaching
+    status: authored
+    phase: 2
+    blurb: RDS Multi-AZ versus read replicas, Aurora, DynamoDB key design, Redshift, ElastiCache and DMS.
+  - slug: monitoring-scaling
+    number: 7
+    title: Monitoring & Scaling
+    kind: teaching
+    status: authored
+    phase: 2
+    blurb: CloudWatch, CloudTrail, Flow Logs, EventBridge, the three load balancer types, and Auto Scaling policies.
+  - slug: automation
+    number: 8
+    title: Automation
+    kind: teaching
+    status: authored
+    phase: 3
+    blurb: CloudFormation template anatomy and stack lifecycle, CDK, Systems Manager, and infrastructure-as-code principles.
+  - slug: containers
+    number: 9
+    title: Containers & Microservices
+    kind: teaching
+    status: authored
+    phase: 3
+    blurb: Monolith to microservices trade-offs, ECS versus EKS versus Fargate, ECR, service discovery and X-Ray.
+  - slug: networking-2
+    number: 10
+    title: Networking, Part 2
+    kind: teaching
+    status: authored
+    phase: 3
+    blurb: Peering, endpoints and PrivateLink, Transit Gateway, Direct Connect versus VPN, and Route 53 routing policies.
+  - slug: serverless
+    number: 11
+    title: Serverless Architecture
+    kind: teaching
+    status: authored
+    phase: 3
+    blurb: API Gateway, Lambda patterns and limits, SQS, SNS, EventBridge, Kinesis, Step Functions and Amazon MQ.
+  - slug: edge
+    number: 12
+    title: Edge Services
+    kind: teaching
+    status: authored
+    phase: 3
+    blurb: CloudFront origins and behaviours, WAF and Shield, Global Accelerator versus CloudFront, and the hybrid edge.
+  - slug: backup-recovery
+    number: 13
+    title: Backup & Recovery
+    kind: teaching
+    status: authored
+    phase: 3
+    blurb: RPO and RTO, the four DR strategies, AWS Backup, and cross-region considerations.
+  - slug: capstone
+    number: 14
+    title: "Capstone: Multi-Tier Architecture"
+    kind: capstone
+    status: authored
+    phase: 4
+    blurb: A full highly available, secure, multi-tier build integrating modules 1 through 13.
+  - slug: forge
+    number: 15
+    title: Forge Mode
+    kind: forge
+    status: authored
+    phase: 4
+    blurb: Timed, scored scenario challenges across all four domains, with progressive hints and a debrief.

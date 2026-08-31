@@ -1,0 +1,936 @@
+# Module 13 — Backup & Recovery.
+
+- id: dr-corruption-01
+  type: scenario
+  module: backup-recovery
+  domain: resilient
+  concepts: [rpo-rto, multi-az, aws-backup]
+  difficulty: medium
+  stem: >
+    A Multi-AZ RDS database has a cross-Region read replica. A migration script
+    corrupts a table at 09:00 and this is noticed at 11:00. What recovers the
+    data?
+  options:
+    - id: a
+      text: "Point-in-time recovery to just before 09:00"
+      correct: true
+      why: >
+        Automated backups plus transaction logs allow a restore to any second
+        in the retention window. That is the only listed mechanism that does
+        not already contain the corruption.
+    - id: b
+      text: "Failing over to the cross-Region read replica"
+      correct: false
+      why: >
+        Replication copied the corruption within seconds. The replica has the
+        same bad data.
+      constraint_flip: >
+        The cross-Region replica is exactly right when the failure is the
+        primary Region becoming unavailable — an infrastructure failure rather
+        than a logical one.
+    - id: c
+      text: "Promoting the Multi-AZ standby"
+      correct: false
+      why: >
+        The standby is synchronous, so it had the corruption immediately. It is
+        an availability mechanism, not a recovery one.
+      constraint_flip: >
+        The standby is precisely what handles an Availability Zone failure,
+        automatically and without data loss.
+    - id: d
+      text: "Restoring the most recent automated snapshot"
+      correct: false
+      why: >
+        Closer, and a snapshot taken after 09:00 contains the corruption, and
+        one taken before loses everything since. Point-in-time recovery is more
+        precise.
+      constraint_flip: >
+        A snapshot restore is the right tool when the corruption predates the
+        retention window, or when you want a known-good copy from a specific
+        earlier day.
+  explanation: >
+    Multi-AZ protects against a zone failing. Replication protects against a
+    Region failing. Only backups protect against a mistake, because replication
+    faithfully copies one.
+  reference:
+    - label: "RDS point-in-time recovery"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html"
+  variants: 3
+
+- id: dr-strategy-choice-02
+  type: tradeoff
+  module: backup-recovery
+  domain: cost
+  concepts: [dr-strategy, pilot-light, warm-standby]
+  difficulty: medium
+  priority: cost
+  stem: >
+    A retailer needs an RTO of 30 minutes and an RPO of 5 minutes for its order
+    system. The budget will not stretch to a second full environment. Cost is
+    the priority.
+  options:
+    - id: a
+      text: "Pilot light — continuous database replication, compute defined but not running"
+      correct: true
+      why: >
+        Continuous replication gives an RPO of seconds, and compute defined as
+        infrastructure-as-code launches well inside thirty minutes. The
+        recurring cost is the replica and the storage, not a second environment.
+    - id: b
+      text: "Backup and restore with five-minute snapshots"
+      correct: false
+      why: >
+        It meets the RPO and misses the RTO badly — provisioning an environment
+        and restoring a database is hours, not thirty minutes.
+      constraint_flip: >
+        Backup and restore is right when the RTO is measured in hours or days,
+        where its very low cost is the deciding factor.
+    - id: c
+      text: "Warm standby with a scaled-down running copy"
+      correct: false
+      why: >
+        It meets both numbers comfortably and costs more than the budget
+        allows, which the question states as the constraint.
+      constraint_flip: >
+        Warm standby becomes correct when the RTO drops below about ten
+        minutes, or when the environment must be continuously exercised to be
+        trusted.
+    - id: d
+      text: "Multi-site active-active"
+      correct: false
+      why: >
+        Roughly double the infrastructure plus a permanent operational tax, for
+        objectives that do not require it.
+      constraint_flip: >
+        Multi-site is right when the RTO is effectively zero and the business
+        can both fund and operate two live environments.
+  explanation: >
+    RPO and RTO are met by different mechanisms. Replication answers the RPO;
+    pre-provisioned or fast-provisioned compute answers the RTO. Pilot light
+    separates them cleanly.
+  reference:
+    - label: "Disaster recovery options in the cloud"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+  variants: 2
+
+- id: dr-untested-03
+  type: scenario
+  module: backup-recovery
+  domain: resilient
+  concepts: [failover-testing, dr-strategy, rpo-rto]
+  difficulty: medium
+  stem: >
+    A team presents a DR plan with a documented four-hour RTO, cross-Region
+    backups and Vault Lock. It has never been tested end to end. What is the
+    single most important recommendation?
+  options:
+    - id: a
+      text: "Run an end-to-end test and record the measured RTO"
+      correct: true
+      why: >
+        The design is sound on paper; what is unknown is whether it works. A
+        test reliably surfaces a missing permission, a slower-than-assumed
+        restore and a runbook referencing something that no longer exists.
+    - id: b
+      text: "Add a warm standby to reduce the RTO"
+      correct: false
+      why: >
+        Spending to improve a number nobody has measured is optimising a guess.
+      constraint_flip: >
+        Adding a warm standby is the right next step once a test has measured
+        the RTO and shown it genuinely exceeds the objective.
+    - id: c
+      text: "Increase backup frequency to improve the RPO"
+      correct: false
+      why: >
+        Nothing indicates the RPO is the problem, and it is the cheaper of the
+        two numbers to satisfy.
+      constraint_flip: >
+        More frequent backups are the right answer when a test or an incident
+        shows the data loss window exceeds what the business agreed.
+    - id: d
+      text: "Document the runbook in more detail"
+      correct: false
+      why: >
+        A more detailed untested runbook is still untested. The test is what
+        reveals which details are wrong.
+      constraint_flip: >
+        Detailed documentation genuinely matters immediately after a test, when
+        you know exactly which steps were ambiguous under pressure.
+  explanation: >
+    An untested recovery plan is an assumption. The test produces a measured
+    number and a list of specific defects, both of which the plan lacks.
+  reference:
+    - label: "Testing disaster recovery"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html"
+  variants: 2
+
+- id: dr-vault-lock-04
+  type: mcq
+  module: backup-recovery
+  domain: secure
+  concepts: [backup-vault-lock, aws-backup]
+  difficulty: hard
+  stem: >
+    A ransomware simulation assumes an attacker obtains administrator
+    credentials in the production account. Which backup control survives?
+  options:
+    - id: a
+      text: "Vault Lock in compliance mode, or backups copied to a separate account"
+      correct: true
+      why: >
+        Compliance mode cannot be bypassed by anyone including root until
+        retention expires, and a copy in an account whose credentials
+        production does not hold is unreachable from the compromise.
+    - id: b
+      text: "A vault access policy denying delete actions"
+      correct: false
+      why: >
+        An account administrator can amend the vault policy, which is exactly
+        what the scenario grants them.
+      constraint_flip: >
+        A vault access policy is a reasonable layer against casual or
+        accidental deletion within an otherwise trusted account.
+    - id: c
+      text: "Backup plan retention set to 35 days"
+      correct: false
+      why: >
+        Retention is a schedule, not a control. An administrator edits the plan
+        and deletes the vault.
+      constraint_flip: >
+        Retention is the right lever when the concern is cost or compliance
+        duration rather than deliberate deletion.
+    - id: d
+      text: "Vault Lock in governance mode"
+      correct: false
+      why: >
+        Governance mode can be bypassed by a principal holding the bypass
+        permission — which an administrator would.
+      constraint_flip: >
+        Governance mode is right when the threat is accidental deletion and you
+        want a documented escape hatch for a legitimate emergency.
+  explanation: >
+    Compliance mode is irreversible after the grace period, which is the point
+    and means the retention must be right before you commit. Regulated
+    organisations typically pair it with a separate backup account.
+  reference:
+    - label: "AWS Backup Vault Lock"
+      url: "https://docs.aws.amazon.com/aws-backup/latest/devguide/vault-lock.html"
+  variants: 2
+
+- id: dr-s3-delete-05
+  type: scenario
+  module: backup-recovery
+  domain: resilient
+  concepts: [s3-versioning, cross-region-backup]
+  difficulty: medium
+  stem: >
+    A script deletes 40,000 objects from a versioned S3 bucket. Cross-Region
+    Replication is enabled to a bucket in another Region. How do you recover?
+  options:
+    - id: a
+      text: "Remove the delete markers, restoring the previous versions in place"
+      correct: true
+      why: >
+        A delete on a versioned bucket writes a marker and leaves the version
+        beneath it. Removing the markers restores the objects, and S3 Batch
+        Operations does it at scale.
+    - id: b
+      text: "Copy the objects back from the replica bucket"
+      correct: false
+      why: >
+        Replication copied the deletes. The replica is in the same state.
+      constraint_flip: >
+        The replica is exactly the right source when the *source Region* is
+        unavailable — the failure replication is designed for.
+    - id: c
+      text: "Restore the bucket from an AWS Backup recovery point"
+      correct: false
+      why: >
+        Possible if AWS Backup was configured for S3, and slower than removing
+        markers when the versions are already present in the bucket.
+      constraint_flip: >
+        A Backup recovery point is the answer when versioning was not enabled,
+        or when the deletion also removed the noncurrent versions.
+    - id: d
+      text: "Restore from Glacier, since deleted objects transition there"
+      correct: false
+      why: >
+        Deleted objects do not transition anywhere. Storage class is unrelated
+        to deletion.
+      constraint_flip: >
+        Glacier is genuinely where the *noncurrent versions* may have been
+        moved by a lifecycle rule — which affects retrieval time for the
+        restore rather than whether it is possible.
+  explanation: >
+    Replication protects against a Region failing and faithfully copies a
+    delete. Versioning is what makes a deletion recoverable, and the two solve
+    different problems.
+  reference:
+    - label: "Deleting object versions"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html"
+  variants: 2
+
+- id: dr-rpo-rto-fill-06
+  type: fill
+  module: backup-recovery
+  domain: resilient
+  concepts: [rpo-rto]
+  difficulty: easy
+  stem: >
+    Which objective describes the maximum amount of DATA a business can afford
+    to lose, measured as a period of time?
+  unit: objective
+  constraint_flip: >
+    If the question were about how long the service may be unavailable, the
+    answer would be RTO instead. The two are independent: hourly backups
+    restored over a day give an RPO of one hour and an RTO of twenty-four.
+  answer:
+    accept: ["rpo", "recovery point objective", "the recovery point objective"]
+    placeholder: "an abbreviation or its expansion"
+    nearMisses:
+      - value: "rto"
+        why: >
+          RTO is the recovery *time* objective — how long recovery may take,
+          measured forwards from the failure.
+        constraint_flip: >
+          RTO is the right answer whenever the question is about downtime
+          rather than data loss.
+      - value: "sla"
+        why: >
+          A service level agreement is a commitment to a customer, often
+          expressed as availability. It is not the same as a recovery objective.
+  explanation: >
+    RPO is measured backwards from the failure to the last recoverable point.
+    RTO is measured forwards to service restoration. Both are business
+    decisions, not architectural ones.
+  reference:
+    - label: "Disaster recovery objectives"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+  variants: 2
+
+- id: dr-strategy-order-07
+  type: ordering
+  module: backup-recovery
+  domain: cost
+  concepts: [dr-strategy, pilot-light, warm-standby]
+  difficulty: easy
+  stem: >
+    Arrange the four disaster recovery strategies from lowest cost and slowest
+    recovery to highest cost and fastest recovery.
+  constraint_flip: >
+    Order them by *RPO* instead and the sequence largely collapses: any of the
+    four can achieve an RPO of seconds by adding continuous replication, which
+    is cheap. It is the RTO that costs money, because that is what requires
+    something to already be running.
+  steps:
+    - id: backup
+      text: "Backup and restore"
+      why: >
+        Nothing runs in the second Region. Recovery means provisioning
+        everything and then restoring — hours or days, at the lowest cost.
+    - id: pilot
+      text: "Pilot light"
+      why: >
+        Data replicates continuously while compute sits switched off. The
+        expensive-to-establish half is already done.
+    - id: warm
+      text: "Warm standby"
+      why: >
+        A scaled-down copy is already running, so traffic can shift immediately
+        and capacity scales up afterwards — and it is continuously exercised.
+    - id: multisite
+      text: "Multi-site active-active"
+      why: >
+        Both Regions serve real traffic. Failover is removing one from
+        rotation, and the recovery path is exercised constantly — at roughly
+        double the infrastructure plus a permanent operational tax.
+  explanation: >
+    Cost rises and recovery time falls together. The interesting property of
+    the last two is that the recovery path is exercised rather than assumed.
+  reference:
+    - label: "Disaster recovery strategies"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+  variants: 0
+
+- id: dr-replication-not-backup-08
+  type: multi
+  module: backup-recovery
+  domain: resilient
+  concepts: [multi-az, cross-region-backup, aws-backup, s3-versioning]
+  difficulty: medium
+  stem: >
+    Select the TWO failures that cross-Region replication does NOT protect
+    against.
+  options:
+    - id: a
+      text: "A script deleting production data"
+      correct: true
+      why: >
+        Replication copies the delete. Both copies end up in the same state.
+    - id: b
+      text: "A migration corrupting a table"
+      correct: true
+      why: >
+        Replication copies the corruption faithfully, usually within seconds.
+    - id: c
+      text: "The primary Region becoming unavailable"
+      correct: false
+      why: >
+        That is precisely what cross-Region replication is for.
+      constraint_flip: >
+        This becomes the one thing replication *cannot* help with if the
+        replica is in the same Region — which is why same-Region copies are
+        accident recovery rather than disaster recovery.
+    - id: d
+      text: "An Availability Zone losing power"
+      correct: false
+      why: >
+        Covered, though usually by Multi-AZ rather than by cross-Region
+        replication — either way it is an infrastructure failure.
+      constraint_flip: >
+        A zone failure becomes uncovered when the design is single-AZ, where no
+        amount of cross-Region replication substitutes for a standby.
+    - id: e
+      text: "An EBS volume failing"
+      correct: false
+      why: >
+        Hardware failure of a replicated volume is covered by the replication.
+      constraint_flip: >
+        Volume failure is uncovered for instance store, which has no durability
+        and cannot be replicated by the service.
+  explanation: >
+    Replication protects against infrastructure failure and faithfully copies
+    logical errors. A design with replication and no backups covers the rarer
+    problem and not the likelier one.
+  reference:
+    - label: "S3 Replication"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html"
+  variants: 2
+
+- id: dr-restore-endpoint-09
+  type: mcq
+  module: backup-recovery
+  domain: resilient
+  concepts: [aws-backup, rpo-rto]
+  difficulty: medium
+  stem: >
+    What does an RDS point-in-time restore produce, and why does it matter for
+    the RTO?
+  options:
+    - id: a
+      text: "A new instance with a new endpoint, so repointing the application is part of the recovery"
+      correct: true
+      why: >
+        There is no in-place rollback. The application must be pointed at the
+        new endpoint, which is a step people leave out of the RTO estimate.
+    - id: b
+      text: "The original instance rolled back in place, with no application change"
+      correct: false
+      why: >
+        No AWS data store offers an in-place rollback from a backup.
+      constraint_flip: >
+        Aurora Backtrack is the closest thing — it rewinds a MySQL-compatible
+        cluster in place within a limited window, which is exactly why it is
+        worth knowing about.
+    - id: c
+      text: "A snapshot you must then restore separately"
+      correct: false
+      why: >
+        Point-in-time recovery produces a running instance directly.
+      constraint_flip: >
+        A two-step restore is genuinely what happens with a manual snapshot
+        copied cross-Region — copy, then restore, and both take time.
+    - id: d
+      text: "A read replica of the original at the chosen time"
+      correct: false
+      why: >
+        The restore is an independent writable instance, not a replica.
+      constraint_flip: >
+        Creating a replica from the restored instance is a reasonable next step
+        when the restored copy will become the new primary.
+  explanation: >
+    Every AWS restore creates a new resource. Including the repoint in the
+    runbook — and knowing where the endpoint is configured — is part of
+    meeting the RTO.
+  reference:
+    - label: "Restoring a DB instance to a point in time"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html"
+  variants: 2
+
+- id: dr-tag-selection-10
+  type: mcq
+  module: backup-recovery
+  domain: resilient
+  concepts: [aws-backup]
+  difficulty: easy
+  stem: >
+    Why is tag-based resource selection preferred over listing resource ARNs in
+    an AWS Backup plan?
+  options:
+    - id: a
+      text: "A resource created later is enrolled automatically, without anyone remembering"
+      correct: true
+      why: >
+        Manual enrolment fails the same way every time: a database created next
+        month is unprotected until somebody notices, usually during an
+        incident.
+    - id: b
+      text: "Tag-based selection backs up resources more frequently"
+      correct: false
+      why: >
+        Frequency comes from the plan's schedule and is identical either way.
+      constraint_flip: >
+        Frequency does become the deciding factor between *plans* — a tier with
+        a tighter RPO belongs on a different schedule.
+    - id: c
+      text: "ARN-based selection is limited to 100 resources"
+      correct: false
+      why: >
+        There are quotas, and the argument for tags is coverage of future
+        resources rather than a count.
+      constraint_flip: >
+        Quotas genuinely do matter at scale, where a very large estate needs
+        several plans regardless of selection method.
+    - id: d
+      text: "Tagged resources are backed up cross-Region automatically"
+      correct: false
+      why: >
+        Cross-Region copying is a copy action in the plan, unrelated to how
+        resources are selected.
+      constraint_flip: >
+        The copy action is exactly what turns a backup plan into disaster
+        recovery rather than accident recovery — a separate and essential
+        setting.
+  explanation: >
+    Tag-based selection makes protection the default for anything tagged, which
+    closes the gap between a resource being created and somebody remembering to
+    protect it.
+  reference:
+    - label: "Assigning resources to a backup plan"
+      url: "https://docs.aws.amazon.com/aws-backup/latest/devguide/assigning-resources.html"
+  variants: 2
+
+- id: dr-cold-storage-11
+  type: scenario
+  module: backup-recovery
+  domain: cost
+  concepts: [aws-backup, cross-region-backup]
+  difficulty: hard
+  stem: >
+    A backup lifecycle moves recovery points to cold storage after 30 days and
+    deletes them at 60. The bill went up rather than down. Why?
+  options:
+    - id: a
+      text: "Cold storage carries a 90-day minimum retention, billed whether or not the backup is deleted earlier"
+      correct: true
+      why: >
+        Deleting at 60 days still incurs the full 90-day minimum charge, so the
+        transition costs more than leaving the recovery point in warm storage.
+    - id: b
+      text: "Cold storage is more expensive per gigabyte than warm storage"
+      correct: false
+      why: >
+        Cold storage is substantially cheaper per gigabyte. The minimum
+        duration is what changes the arithmetic.
+      constraint_flip: >
+        Per-gigabyte cost is what makes cold storage worthwhile for the
+        seven-year retention tier, where the minimum is irrelevant.
+    - id: c
+      text: "Transitioning to cold storage duplicates the recovery point"
+      correct: false
+      why: >
+        The recovery point is moved rather than copied.
+      constraint_flip: >
+        Duplication genuinely does occur with a cross-Region copy action, which
+        creates a second recovery point that is billed separately.
+    - id: d
+      text: "Cold storage restores are billed at the warm rate for 90 days"
+      correct: false
+      why: >
+        Restores have their own retrieval cost. The issue here is the storage
+        minimum, not the restore.
+      constraint_flip: >
+        Retrieval cost is worth planning for when a DR test involves restoring
+        a large volume of cold data — a real and often-forgotten line.
+  explanation: >
+    Check the arithmetic before adding a lifecycle rule. A transition that is
+    shorter than the minimum retention costs more than no transition at all.
+  reference:
+    - label: "AWS Backup lifecycle"
+      url: "https://docs.aws.amazon.com/aws-backup/latest/devguide/API_Lifecycle.html"
+  variants: 2
+
+- id: dr-ttl-12
+  type: mcq
+  module: backup-recovery
+  domain: resilient
+  concepts: [failover-testing, dr-strategy]
+  difficulty: medium
+  stem: >
+    During a DR test, cutover took an extra hour because the DNS record's TTL
+    was 3600. What is the correct fix?
+  options:
+    - id: a
+      text: "Lower the TTL permanently, well before any failover is needed"
+      correct: true
+      why: >
+        During an incident the old TTL is already cached by every resolver, so
+        lowering it then takes a full TTL period to take effect — exactly when
+        you have least time.
+    - id: b
+      text: "Lower the TTL as the first step of the failover runbook"
+      correct: false
+      why: >
+        The change only propagates after the existing cached records expire,
+        which is the hour you were trying to avoid.
+      constraint_flip: >
+        Lowering the TTL as a first step is correct for a *planned* migration
+        announced days ahead, where there is time for the change to propagate.
+    - id: c
+      text: "Use a shorter TTL only on the DR record"
+      correct: false
+      why: >
+        Clients are caching the primary record. The DR record's TTL is
+        irrelevant until they look it up.
+      constraint_flip: >
+        A short TTL on the DR record does matter afterwards, so that failing
+        back is not similarly delayed.
+    - id: d
+      text: "Switch to a CNAME so the change propagates faster"
+      correct: false
+      why: >
+        Record type has no effect on caching. A CNAME is cached for its TTL like
+        anything else.
+      constraint_flip: >
+        Record type does matter for a different reason — an alias record is free
+        to query and works at the zone apex, where a CNAME cannot.
+  explanation: >
+    A low TTL costs slightly more in query volume and is the difference between
+    a one-minute cutover and a one-hour one. Lower it before you need it.
+  reference:
+    - label: "Route 53 DNS failover"
+      url: "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html"
+  variants: 2
+
+- id: dr-tiering-13
+  type: tradeoff
+  module: backup-recovery
+  domain: cost
+  concepts: [rpo-rto, dr-strategy]
+  difficulty: medium
+  priority: cost
+  stem: >
+    A platform has a payments service, a product catalogue and an analytics
+    warehouse. The team proposes a single DR strategy sized to the payments
+    requirement. Cost is the priority.
+  options:
+    - id: a
+      text: "Tier the strategies — payments warm standby, catalogue pilot light, analytics backup and restore"
+      correct: true
+      why: >
+        The three tiers have genuinely different costs of downtime. Sizing
+        everything to the strictest requirement spends the payments budget on
+        an analytics warehouse nobody would notice was missing for a day.
+    - id: b
+      text: "One warm standby covering all three, for operational simplicity"
+      correct: false
+      why: >
+        Simplicity is real and it means paying warm-standby prices for data
+        with a tolerance measured in days.
+      constraint_flip: >
+        A single strategy is right when the tiers are genuinely interdependent
+        — where the catalogue being down makes payments useless anyway.
+    - id: c
+      text: "Backup and restore for all three, to minimise cost"
+      correct: false
+      why: >
+        That fails the payments requirement, which is the one with a real cost
+        of downtime.
+      constraint_flip: >
+        Backup and restore across the board is right for an internal platform
+        where every tier tolerates a day of downtime.
+    - id: d
+      text: "Multi-site active-active for payments, nothing for the others"
+      correct: false
+      why: >
+        It over-provisions payments and leaves two tiers with no recovery
+        capability at all.
+      constraint_flip: >
+        Multi-site for one tier is right when that tier has an effectively zero
+        RTO — and the others still need *some* strategy, not none.
+  explanation: >
+    Different tiers have different numbers. Designing every tier to the
+    strictest requirement is how disaster recovery budgets get spent on things
+    that did not need them.
+  reference:
+    - label: "Disaster recovery workloads on AWS"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-workloads-on-aws.html"
+  variants: 2
+
+- id: dr-fast-snapshot-14
+  type: mcq
+  module: backup-recovery
+  domain: performant
+  concepts: [aws-backup, rpo-rto]
+  difficulty: hard
+  stem: >
+    A volume restored from an EBS snapshot performs poorly for the first hour
+    after recovery. Why, and what prevents it?
+  options:
+    - id: a
+      text: "Blocks are lazily loaded from S3 on first access — fast snapshot restore pre-warms them"
+      correct: true
+      why: >
+        A restored volume fetches each block from S3 the first time it is read,
+        so early reads are slow. Fast snapshot restore initialises the volume so
+        it delivers full performance immediately.
+    - id: b
+      text: "The volume type defaults to sc1 after a restore"
+      correct: false
+      why: >
+        A restored volume keeps the type you specify. Nothing silently
+        downgrades it.
+      constraint_flip: >
+        Volume type genuinely does matter on restore — restoring to gp3 rather
+        than the original gp2 is a free improvement worth taking.
+    - id: c
+      text: "The instance needs to warm its page cache"
+      correct: false
+      why: >
+        Page cache warming is a small effect measured in seconds, not an hour
+        of degraded throughput.
+      constraint_flip: >
+        Cache warming is the right explanation for a *database* being slow
+        immediately after a restart with an intact volume.
+    - id: d
+      text: "Snapshots are stored in Glacier and must be retrieved"
+      correct: false
+      why: >
+        EBS snapshots are stored in S3 and are available immediately. There is
+        no retrieval step.
+      constraint_flip: >
+        A retrieval delay is real for AWS Backup recovery points that have been
+        transitioned to cold storage — worth planning around in a DR test.
+  explanation: >
+    Fast snapshot restore is billed per snapshot per zone per hour, so it is
+    expensive to leave on permanently. Enable it as part of the recovery
+    procedure, or only for the snapshots that would be used first.
+  reference:
+    - label: "EBS fast snapshot restore"
+      url: "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-fast-snapshot-restore.html"
+  variants: 2
+
+- id: dr-review-15
+  type: multi
+  module: backup-recovery
+  domain: resilient
+  concepts: [dr-strategy, failover-testing, cross-region-backup, backup-vault-lock]
+  difficulty: medium
+  stem: >
+    Select the TWO most significant gaps in a DR plan that has Multi-AZ
+    everywhere, a cross-Region read replica, and daily same-Region backups.
+  options:
+    - id: a
+      text: "Backups are not copied to a second Region"
+      correct: true
+      why: >
+        Same-Region backups protect against mistakes and not against the Region
+        being unavailable — which is the scenario a DR plan exists for.
+    - id: b
+      text: "Nothing in the design has been tested end to end"
+      correct: true
+      why: >
+        Multi-AZ and a replica are automatic; standing up a working environment
+        from backups is not, and the RTO is unknown until someone measures it.
+    - id: c
+      text: "Multi-AZ does not provide read scaling"
+      correct: false
+      why: >
+        True and irrelevant to recovery. It is a performance observation.
+      constraint_flip: >
+        Read scaling becomes the finding when the review is about performance
+        rather than recovery.
+    - id: d
+      text: "A cross-Region read replica adds replication lag"
+      correct: false
+      why: >
+        Lag of seconds is expected and comfortably within most RPO targets.
+      constraint_flip: >
+        Lag matters when the RPO is near zero, where only synchronous
+        replication suffices — at a cost in write latency.
+    - id: e
+      text: "Daily backups give an RPO of 24 hours"
+      correct: false
+      why: >
+        The cross-Region replica already provides an RPO of seconds. The
+        backups serve a different purpose.
+      constraint_flip: >
+        Daily backups would be the binding RPO constraint if there were no
+        replication — which is exactly why the two are usually paired.
+  explanation: >
+    The two gaps share a shape: something that has not been extended to the
+    disaster scenario, and something nobody has verified. Both are invisible
+    until the day they matter.
+  reference:
+    - label: "Disaster recovery workloads on AWS"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-workloads-on-aws.html"
+  variants: 2
+
+- id: dr-object-lock-16
+  type: mcq
+  module: backup-recovery
+  domain: secure
+  concepts: [s3-versioning, backup-vault-lock]
+  difficulty: medium
+  stem: >
+    A regulator requires that audit logs in S3 cannot be deleted for seven
+    years by anyone, including an account administrator. What is the constraint
+    you must plan for?
+  options:
+    - id: a
+      text: "S3 Object Lock can only be enabled when the bucket is created"
+      correct: true
+      why: >
+        It cannot be turned on later, so an existing bucket means creating a new
+        one and copying the objects. It is the one recovery decision in this
+        area that cannot be deferred.
+    - id: b
+      text: "Object Lock requires the objects to be in Glacier Deep Archive"
+      correct: false
+      why: >
+        Object Lock works with any storage class. Deep Archive is a sensible
+        companion for cost, not a requirement.
+      constraint_flip: >
+        Storage class does matter for the cost of a seven-year retention, where
+        Deep Archive is dramatically cheaper.
+    - id: c
+      text: "Compliance mode retention can be shortened by the root user"
+      correct: false
+      why: >
+        Compliance mode cannot be shortened by anyone, which is precisely why it
+        satisfies the requirement.
+      constraint_flip: >
+        Governance mode *can* be overridden by a principal with the bypass
+        permission — the right choice when you want an escape hatch.
+    - id: d
+      text: "Object Lock requires versioning to be disabled"
+      correct: false
+      why: >
+        Object Lock requires versioning to be *enabled*; it protects specific
+        versions.
+      constraint_flip: >
+        Versioning being mandatory is worth planning for on cost grounds, since
+        every version is billed until a lifecycle rule expires it.
+  explanation: >
+    Object Lock at bucket creation, versioning enabled, compliance mode for a
+    regulator. Discovering the creation-time constraint after the bucket exists
+    turns a setting into a migration.
+  reference:
+    - label: "S3 Object Lock"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html"
+  variants: 2
+
+- id: dr-board-answer-17
+  type: scenario
+  module: backup-recovery
+  domain: resilient
+  concepts: [rpo-rto, failover-testing, dr-strategy]
+  difficulty: medium
+  stem: >
+    The board asks what happens if the Region goes down. What makes an honest
+    answer?
+  options:
+    - id: a
+      text: "The agreed objectives, the strategy that implements them, and the measured RTO from the last test"
+      correct: true
+      why: >
+        Objectives without a measurement are intentions. The date and the
+        measured number are what turn a plan into a claim you can defend.
+    - id: b
+      text: "The documented RTO and RPO from the DR plan"
+      correct: false
+      why: >
+        Documented numbers are what the design aims at. Whether it achieves
+        them is a separate question the board is implicitly asking.
+      constraint_flip: >
+        The documented objectives are exactly the right answer to a different
+        question — what the business has agreed to tolerate.
+    - id: c
+      text: "A list of the AWS services providing redundancy"
+      correct: false
+      why: >
+        A service list is not an answer about outcomes. Multi-AZ and
+        replication cover different failures from the one being asked about.
+      constraint_flip: >
+        The service list is the right level of detail for an architecture review
+        with engineers, where the mechanisms matter.
+    - id: d
+      text: "That AWS provides regional redundancy as part of the shared responsibility model"
+      correct: false
+      why: >
+        AWS provides zone-level redundancy within a Region. Surviving a Region
+        failure is squarely the customer's responsibility.
+      constraint_flip: >
+        The shared responsibility model is the right frame for explaining why
+        AWS handles hardware failure and the customer handles this.
+  explanation: >
+    Three parts: the objectives, the design, and the date and number from the
+    last test. If the third is missing, the honest answer includes saying so.
+  reference:
+    - label: "Testing disaster recovery"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/testing-disaster-recovery.html"
+  variants: 2
+
+- id: dr-fis-18
+  type: mcq
+  module: backup-recovery
+  domain: resilient
+  concepts: [failover-testing, multi-az]
+  difficulty: medium
+  stem: >
+    What makes an AWS Fault Injection Service experiment safe to run against a
+    production environment?
+  options:
+    - id: a
+      text: "A stop condition tied to a CloudWatch alarm, so the experiment aborts itself"
+      correct: true
+      why: >
+        The experiment halts and rolls back the moment customer-visible errors
+        appear. Chaos engineering without a stop condition is an outage you
+        scheduled.
+    - id: b
+      text: "Running it outside business hours"
+      correct: false
+      why: >
+        It reduces the audience for a failure without bounding it, and
+        overnight there are fewer people available to respond.
+      constraint_flip: >
+        A quiet window is a reasonable additional precaution for a first
+        experiment that already has a stop condition.
+    - id: c
+      text: "Limiting the experiment to a single Availability Zone"
+      correct: false
+      why: >
+        A sensible scope, and a single-AZ experiment can still cause a
+        customer-visible outage if the design does not survive it — which is
+        precisely what you are testing.
+      constraint_flip: >
+        Scoping to one zone is exactly the right *hypothesis* to test — "we
+        believe losing one zone causes no customer-visible errors."
+    - id: d
+      text: "Notifying the on-call engineer beforehand"
+      correct: false
+      why: >
+        Good practice, and it relies on a human noticing and reacting rather
+        than the experiment bounding itself.
+      constraint_flip: >
+        An unannounced game day deliberately removes the notification, to test
+        whether people can respond without preparation.
+  explanation: >
+    Start with a hypothesis, add a stop condition, and run in a non-production
+    environment first. The interesting outcome is the one where you were wrong.
+  reference:
+    - label: "AWS Fault Injection Service"
+      url: "https://docs.aws.amazon.com/fis/latest/userguide/what-is.html"
+  variants: 2

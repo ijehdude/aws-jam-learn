@@ -1,0 +1,113 @@
+---
+slug: task-definitions
+title: Task definitions and services
+summary: The unit ECS actually schedules, the fields that decide whether it works, and how a deployment replaces tasks without dropping requests.
+estimatedMinutes: 12
+concepts: [task-definition, ecs, sidecar, fargate]
+---
+
+A **task definition** describes containers, their resources, their roles and their logging. A **task** is one running instance of it. A **service** keeps a desired number of tasks running and registers them with a load balancer.
+
+Those three words are most of ECS.
+
+## Reading a task definition
+
+<Snippet
+  lang="json"
+  filename="task-definition.json"
+  code={`{
+  "family": "checkout",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "1024", "memory": "2048",
+
+  "executionRoleArn": "arn:aws:iam::111111111111:role/ecsTaskExecution",
+  "taskRoleArn":      "arn:aws:iam::111111111111:role/checkoutTask",
+
+  "containerDefinitions": [
+    {
+      "name": "app",
+      "image": "111111111111.dkr.ecr.eu-west-1.amazonaws.com/checkout@sha256:9f2c...",
+      "portMappings": [{ "containerPort": 8080 }],
+      "essential": true,
+
+      "secrets": [
+        { "name": "DB_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:eu-west-1:111111111111:secret:prod/db" }
+      ],
+
+      "healthCheck": {
+        "command": ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"],
+        "interval": 10, "timeout": 5, "retries": 3, "startPeriod": 60
+      },
+
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/checkout",
+          "awslogs-region": "eu-west-1",
+          "awslogs-stream-prefix": "app"
+        }
+      }
+    }
+  ]
+}`}
+/>
+
+Four fields decide whether this works:
+
+- **`networkMode: awsvpc`** gives the task its own elastic network interface and therefore its own security group. It is mandatory on Fargate and the right choice on EC2 too — without it, tasks share the host's security group and per-service isolation is impossible.
+- **`essential`** decides what happens when a container exits. If an essential container stops, the whole task stops. A sidecar that is not essential can die without taking the app with it — and marking a sidecar essential by accident is a common cause of mysterious restarts.
+- **`secrets`** pulls values at start-up from Secrets Manager or Parameter Store. They never appear in the definition, in `describe-task-definition`, or in an image.
+- **`startPeriod`** on the health check is the grace period. Too short and ECS kills containers that were still starting, in a loop that looks exactly like a crash.
+
+<Callout type="gotcha">
+`environment` and `secrets` look interchangeable and are not. Values in `environment` are stored in the task definition in plain text, visible to anyone who can describe it. `secrets` resolves at start-up through the execution role. A database password in `environment` is a finding.
+</Callout>
+
+## Sidecars
+
+A sidecar shares the task's lifecycle and network namespace — `localhost` reaches it. Common uses: a log shipper, a proxy, an X-Ray daemon, a service mesh envoy.
+
+The rule that keeps them useful: **a sidecar should not be essential unless the app genuinely cannot function without it.** A log shipper that dies should not take down checkout.
+
+## Deployments without dropping requests
+
+<Compare
+  columns={['Rolling update', 'Blue/green (CodeDeploy)']}
+  rows={[
+    { label: 'How', values: ['Replace tasks in batches', 'Stand up a full second set, then shift traffic'] },
+    { label: 'Extra capacity needed', values: ['A percentage', 'Double, briefly'] },
+    { label: 'Rollback speed', values: ['Roll forward or back through batches', 'Shift traffic back — seconds'] },
+    { label: 'Canary or linear shift', values: ['No', 'Yes'] },
+    { label: 'Complexity', values: ['Built in', 'A second target group and a deployment controller'] },
+  ]}
+  chooseWhen={[
+    'The default. With a circuit breaker and sensible percentages it is safe and simple.',
+    'The blast radius of a bad deploy is large enough to justify running two full sets and shifting gradually.',
+  ]}
+/>
+
+The two settings that make a rolling update safe:
+
+- `minimumHealthyPercent: 100` — never drop below the running count.
+- `deploymentCircuitBreaker` with `rollback: true` — a failing deploy reverts itself instead of retrying forever while the old tasks drain.
+
+<Callout type="cost">
+`minimumHealthyPercent: 100` with `maximumPercent: 200` means a deploy briefly runs double capacity. On a large service that is a real, brief cost — and it is what buys you a deploy that cannot reduce capacity.
+</Callout>
+
+<Decision
+  question="A task keeps restarting. Logs show the application starting normally, then the container being killed after about 20 seconds. The health check hits /health with a 10-second interval and 3 retries. What is wrong?"
+  options={[
+    { id: 'a', text: 'The health check startPeriod is too short for the application’s start-up time' },
+    { id: 'b', text: 'The task has insufficient memory and is being OOM-killed' },
+    { id: 'c', text: 'The security group blocks the health check' },
+  ]}
+  answer="a"
+  reveal="(b) is worth ruling out and would usually leave an OOM message and a different exit code, and the logs say the application started normally. (c) cannot be it — the container health check runs *inside* the task, over localhost, so no security group is involved. (a) fits the arithmetic exactly: 10-second interval times 3 retries is 30 seconds of grace, and the app is being killed at 20, which means startPeriod is shorter still. Set startPeriod to comfortably exceed the slowest realistic start; ECS ignores failures during it entirely."
+/>
+
+## The decision this enables
+
+You can read a task definition and predict its runtime failures — a secret in the wrong field, a sidecar marked essential, a grace period shorter than the application's start-up.

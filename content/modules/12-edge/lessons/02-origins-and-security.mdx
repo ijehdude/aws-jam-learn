@@ -1,0 +1,117 @@
+---
+slug: origins-and-security
+title: Keeping the origin private
+summary: Origin Access Control, signed URLs, and stopping people bypassing the CDN entirely.
+estimatedMinutes: 11
+concepts: [oac, cloudfront, s3-access-control, waf]
+---
+
+A CloudFront distribution in front of a public S3 bucket protects nothing. Anyone who learns the bucket URL bypasses the CDN, the WAF, the rate limits and the logging.
+
+## Origin Access Control
+
+OAC lets CloudFront read a **private** bucket. The bucket policy grants access only to your distribution, and Block Public Access stays on.
+
+<Snippet
+  lang="json"
+  filename="oac-bucket-policy.json"
+  code={`{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "OnlyThisDistribution",
+    "Effect": "Allow",
+    "Principal": { "Service": "cloudfront.amazonaws.com" },
+    "Action": "s3:GetObject",
+    "Resource": "arn:aws:s3:::assets-eu/*",
+    "Condition": {
+      "StringEquals": {
+        "AWS:SourceArn": "arn:aws:cloudfront::111111111111:distribution/E1ABCDEF"
+      }
+    }
+  }]
+}`}
+/>
+
+The `SourceArn` condition is not optional. Without it, the policy grants access to the CloudFront service rather than to *your* distribution — meaning anyone else's distribution could be pointed at your bucket.
+
+<Callout type="security">
+OAC replaced Origin Access Identity and supports SSE-KMS encrypted objects and all HTTP methods, which OAI did not. New distributions should use OAC; existing OAI setups work and are worth migrating.
+</Callout>
+
+## Custom origins need the same treatment
+
+For an ALB origin there is no OAC. The equivalent is a **shared secret header**: CloudFront adds a custom header, and the ALB's listener rule rejects anything without it.
+
+<Compare
+  columns={['Approach', 'Protects against', 'Weakness']}
+  rows={[
+    { label: 'Custom header + listener rule', values: ['Direct access to the ALB', 'The secret must be rotated'] },
+    { label: 'ALB security group allows only CloudFront prefix list', values: ['Non-CloudFront traffic', 'Any CloudFront distribution, not just yours'] },
+    { label: 'Both together', values: ['Both', 'None worth mentioning'] },
+    { label: 'Neither', values: ['Nothing — the ALB is public', 'WAF, rate limits and logging all bypassable'] },
+  ]}
+  chooseWhen={[
+    'The minimum for any ALB behind CloudFront.',
+    'A useful network-layer addition, and not sufficient alone.',
+    'Production. The prefix list narrows the network, the header proves it is your distribution.',
+  ]}
+/>
+
+## Signed URLs and cookies
+
+For content that must not be public — a paid video, a customer's document — CloudFront supports signed URLs and signed cookies.
+
+- **Signed URL** — one file. Right for a download link with an expiry.
+- **Signed cookie** — many files matching a path pattern. Right for a video player fetching hundreds of segments.
+
+Both carry an expiry and can be restricted by IP range. The signing happens in your application, which decides who is allowed.
+
+<Callout type="gotcha">
+Signed URLs control access to the *file*, not to your application's authorisation logic. Generating one for a user who should not have the file is still a data leak — CloudFront enforces the signature, and your code decides whether to sign.
+</Callout>
+
+## WAF, where it can see the request
+
+WAF attaches to CloudFront, an ALB, API Gateway or AppSync. It inspects layer 7: headers, body, query strings, and the source.
+
+Attaching at CloudFront rather than at the ALB means requests are blocked at the edge, closest to the client and furthest from your origin's capacity.
+
+<Compare
+  columns={['Rule type', 'Stops', 'Watch out for']}
+  rows={[
+    { label: 'Managed rule groups', values: ['Common exploits, bad inputs, known bad actors', 'False positives — start in count mode'] },
+    { label: 'Rate-based rules', values: ['Credential stuffing, scraping, brute force', 'A shared NAT can put a whole office over the limit'] },
+    { label: 'IP sets', values: ['Known bad addresses, or all but an allow-list', 'Addresses change; this ages badly'] },
+    { label: 'Geo match', values: ['Countries you do not serve', 'VPNs make it a speed bump, not a wall'] },
+    { label: 'Bot Control', values: ['Scrapers and automated traffic', 'Priced per request; measure before enabling'] },
+  ]}
+  chooseWhen={[
+    'Always. Start every managed group in count mode and read a week of samples before blocking.',
+    'The specific answer to credential stuffing — rate-limit the login path, not the whole site.',
+  ]}
+/>
+
+<Callout type="cost">
+Rate-based rules count per source IP over a five-minute window. Set the limit against your actual per-user traffic, and scope it to the path being attacked. A global rate limit on a site behind a corporate NAT will block the corporation.
+</Callout>
+
+## Shield
+
+**Shield Standard** is on for everyone at no cost, protecting against common network and transport layer attacks.
+
+**Shield Advanced** adds application-layer detection, a response team, cost protection against scaling charges caused by an attack, and a WAF fee waiver. It is a substantial monthly commitment and is right when downtime has a contractual cost.
+
+<Decision
+  question="A credential stuffing attack is hitting the login endpoint from thousands of addresses. What is the most effective immediate control?"
+  options={[
+    { id: 'a', text: 'A WAF rate-based rule scoped to the login path' },
+    { id: 'b', text: 'An IP set blocking the attacking addresses' },
+    { id: 'c', text: 'Geo-blocking the countries the traffic comes from' },
+  ]}
+  answer="a"
+  reveal="(b) is the reflex and it does not scale: thousands of addresses, rotating, means a list you are permanently behind. (c) blocks legitimate users in those countries and is trivially defeated by a VPN. (a) works on behaviour rather than identity — any single source exceeding the threshold on that path is blocked automatically, and scoping it to /login means normal browsing is unaffected. Set the threshold against real per-user login rates, and pair it with a CAPTCHA action rather than an outright block if false positives are a concern."
+/>
+
+## The decision this enables
+
+You can put a CDN in front of something without leaving the origin publicly reachable — and you know that a WAF attached to an origin nobody has to go through is a control in name only.

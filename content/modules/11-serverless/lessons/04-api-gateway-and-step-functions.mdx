@@ -1,0 +1,134 @@
+---
+slug: api-gateway-and-step-functions
+title: API Gateway and Step Functions
+summary: The front door for synchronous work, and the orchestrator for work that outlives a function.
+estimatedMinutes: 12
+concepts: [api-gateway, step-functions, lambda-pattern, idempotency]
+---
+
+Two services that solve the two halves of "my function is doing too much": one takes the request handling out, the other takes the orchestration out.
+
+## API Gateway
+
+A managed front door that handles authorisation, throttling, validation and routing before your code runs.
+
+<Compare
+  columns={['REST API', 'HTTP API', 'Application Load Balancer']}
+  rows={[
+    { label: 'Cost', values: ['Higher', 'Roughly 70% cheaper', 'Hourly plus LCU'] },
+    { label: 'Request validation', values: ['Yes, from a schema', 'No', 'No'] },
+    { label: 'Usage plans and API keys', values: ['Yes', 'No', 'No'] },
+    { label: 'Caching', values: ['Yes', 'No', 'No'] },
+    { label: 'WAF', values: ['Yes', 'No', 'Yes'] },
+    { label: 'JWT authoriser', values: ['Via Lambda authoriser', 'Built in', 'Via OIDC'] },
+    { label: 'Reach for it when', values: ['You need validation, keys, caching or WAF', 'A straightforward API where cost matters', 'The backend is containers or instances'] },
+  ]}
+  chooseWhen={[
+    'The API is public, monetised, or needs request validation and rate limiting per client.',
+    'An internal or simple public API where the REST features are unused overhead.',
+    'The backend is already ECS or EC2 — an ALB is cheaper than API Gateway at volume.',
+  ]}
+/>
+
+<Callout type="gotcha">
+API Gateway's integration timeout is **29 seconds** and cannot be raised. A Lambda function can run for fifteen minutes, and behind a synchronous API only the first 29 seconds are available. Anything longer must become asynchronous: return a 202 with a job id, and let the client poll or receive a callback.
+</Callout>
+
+## Throttling belongs at the gateway
+
+Rate limiting at the front door protects everything behind it. Usage plans give per-client limits; stage-level throttling gives a global ceiling.
+
+Without it, a client's retry loop becomes your outage — because Lambda will happily scale to meet it, and whatever is downstream will not.
+
+## Step Functions
+
+A state machine that orchestrates steps, handles retries and error paths, and survives far longer than a function can run.
+
+The alternative it replaces: orchestration written inside a Lambda function, which means the retry logic, the error handling and the state are all in code that has fifteen minutes to live.
+
+<Compare
+  columns={['Orchestration inside a function', 'Step Functions']}
+  rows={[
+    { label: 'Maximum duration', values: ['15 minutes', 'One year (standard workflows)'] },
+    { label: 'Retry and backoff', values: ['You write it', 'Declared per state'] },
+    { label: 'Visibility', values: ['Logs, if you added them', 'A visual execution history per run'] },
+    { label: 'Waiting', values: ['Billed while sleeping', 'Free — a Wait state costs nothing'] },
+    { label: 'Human approval', values: ['Not really possible', 'A task token, waiting up to a year'] },
+    { label: 'Cost', values: ['Function duration', 'Per state transition'] },
+  ]}
+  chooseWhen={[
+    'Two or three steps with simple error handling, where a state machine is more machinery than the job needs.',
+    'Several steps, real error paths, waiting, human approval, or anything exceeding fifteen minutes.',
+  ]}
+/>
+
+<Snippet
+  lang="json"
+  filename="state-machine.json"
+  code={`{
+  "StartAt": "ChargeCard",
+  "States": {
+    "ChargeCard": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "charge-card", "Payload.$": "$" },
+      "Retry": [{
+        "ErrorEquals": ["States.TaskFailed"],
+        "IntervalSeconds": 2,
+        "MaxAttempts": 3,
+        "BackoffRate": 2.0
+      }],
+      "Catch": [{
+        "ErrorEquals": ["CardDeclined"],
+        "Next": "NotifyCustomer"
+      }],
+      "Next": "ReserveStock"
+    },
+
+    "ReserveStock": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "reserve-stock", "Payload.$": "$" },
+      "Catch": [{
+        "ErrorEquals": ["OutOfStock"],
+        "Next": "RefundCard"
+      }],
+      "Next": "Fulfil"
+    },
+
+    "RefundCard": {
+      "Comment": "The compensating action. This is what a saga is.",
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "refund-card", "Payload.$": "$" },
+      "Next": "NotifyCustomer"
+    },
+
+    "Fulfil":         { "Type": "Task", "Resource": "arn:aws:states:::lambda:invoke",
+                        "Parameters": { "FunctionName": "fulfil", "Payload.$": "$" }, "End": true },
+    "NotifyCustomer": { "Type": "Task", "Resource": "arn:aws:states:::lambda:invoke",
+                        "Parameters": { "FunctionName": "notify", "Payload.$": "$" }, "End": true }
+  }
+}`}
+/>
+
+`RefundCard` is the interesting state. Across services there is no distributed transaction, so a failure part-way through is undone by a **compensating action** — that is what a saga is, and Step Functions is where it becomes readable rather than buried in a function.
+
+<Callout type="cost">
+Standard workflows bill per state transition and can run for a year. Express workflows bill per duration and memory, run for at most five minutes, and are far cheaper at high volume. Use Express for high-throughput event processing and Standard for long-running business processes.
+</Callout>
+
+<Decision
+  question="An order process charges a card, reserves stock, books a courier and emails the customer. Stock reservation sometimes takes twenty minutes to confirm. Today it is one Lambda function. What do you change?"
+  options={[
+    { id: 'a', text: 'A Step Functions state machine with a wait state and a compensating refund path' },
+    { id: 'b', text: 'Raise the Lambda timeout to accommodate the reservation' },
+    { id: 'c', text: 'Split it into four functions chained by SQS queues' },
+  ]}
+  answer="a"
+  reveal="(b) is impossible past fifteen minutes, and would mean paying for a function sleeping for twenty. (c) is a real pattern and puts the orchestration in the wiring: with no shared view of the run, when stock fails after the card is charged, nothing knows to refund. (a) makes the compensating action an explicit state, gives a visible execution history per order, and a Wait state costs nothing while it waits — which is the specific thing a function cannot do."
+/>
+
+## The decision this enables
+
+You can tell when a function is doing orchestration rather than work — retries, waiting, branching, compensating — and move that into a state machine where it is visible and free to wait.

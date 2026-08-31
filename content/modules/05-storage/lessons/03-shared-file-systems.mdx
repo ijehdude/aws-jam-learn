@@ -1,0 +1,95 @@
+---
+slug: shared-file-systems
+title: Shared file systems
+summary: When EFS is the right answer, what FSx exists for, and why shared filesystems are slower than the block storage people compare them to.
+estimatedMinutes: 11
+concepts: [efs, fsx, storage-decision, durability]
+---
+
+A shared filesystem solves one problem: several machines need the same files, with filesystem semantics, at the same time. If that is not the problem, it is the wrong tool — and it will be slower and more expensive than the right one.
+
+## EFS
+
+Elastic File System is managed NFS. It grows and shrinks automatically, is reachable from every Availability Zone in the Region through a mount target per zone, and is billed for what you store rather than what you provisioned.
+
+<Compare
+  columns={['EFS', 'EBS']}
+  rows={[
+    { label: 'Mounted by', values: ['Many instances at once, across zones', 'One instance, in one zone'] },
+    { label: 'Capacity', values: ['Elastic — no provisioning', 'Fixed, resized deliberately'] },
+    { label: 'Latency per operation', values: ['Higher — it is a network filesystem', 'Lower'] },
+    { label: 'Survives a zone failure', values: ['Yes, in Regional mode', 'No — it is zonal'] },
+    { label: 'Cost', values: ['Several times EBS per GB in Standard', 'Cheaper per GB'] },
+    { label: 'Billed for', values: ['Data stored', 'Capacity provisioned'] },
+  ]}
+  chooseWhen={[
+    'Several instances or containers genuinely need concurrent POSIX access to the same files.',
+    'One machine owns the data — which is the usual case, including most databases.',
+  ]}
+/>
+
+<Callout type="gotcha">
+EFS has its own storage classes and lifecycle management. Standard is expensive per GB; Infrequent Access is roughly a tenth of the price with a per-access retrieval charge. Turning on lifecycle management to move files unread for 30 days is often the single biggest saving on an EFS bill, and it takes one setting.
+</Callout>
+
+EFS also has two throughput models worth knowing. **Elastic** scales automatically and bills per operation — right for spiky and unpredictable use. **Provisioned** buys a fixed throughput regardless of stored size, which matters because the older bursting model tied throughput to how much data you stored, and a small-but-busy filesystem would starve.
+
+## FSx
+
+FSx is a family of managed third-party filesystems, each for a case EFS cannot serve:
+
+<Compare
+  columns={['FSx for Windows', 'FSx for Lustre', 'FSx for NetApp ONTAP']}
+  rows={[
+    { label: 'Protocol', values: ['SMB', 'Lustre (POSIX)', 'NFS, SMB, iSCSI'] },
+    { label: 'Integrates with', values: ['Active Directory, Windows ACLs', 'S3 — links a bucket as a filesystem', 'On-prem ONTAP, snapshots, replication'] },
+    { label: 'Built for', values: ['Windows applications, home directories', 'HPC and ML training at high throughput', 'Lift-and-shift from NetApp on-premises'] },
+    { label: 'Reach for it when', values: ['The application speaks SMB and expects AD', 'You need hundreds of GB/s over data in S3', 'You are migrating an existing ONTAP estate'] },
+  ]}
+  chooseWhen={[
+    'Windows workloads that need SMB shares and Active Directory permissions — EFS cannot do this.',
+    'Compute jobs that must read training data from S3 at speeds no NFS filesystem reaches.',
+    'A migration where preserving ONTAP features is worth more than moving to a native service.',
+  ]}
+/>
+
+<Callout type="exam">
+"Windows file shares" and "Active Directory" point at FSx for Windows, always. "High-performance computing", "machine learning training data in S3" point at FSx for Lustre. "Linux instances need a shared filesystem" points at EFS. These three phrases decide nearly every question in this area.
+</Callout>
+
+## The mount target trap
+
+EFS is reachable through a **mount target per Availability Zone**, each with its own network interface and security group. A subnet in a zone with no mount target cannot reach the filesystem at all.
+
+<Snippet
+  lang="bash"
+  filename="efs-checklist.sh"
+  code={`# One mount target per AZ you have instances in. A missing one looks like
+# "works in eu-west-1a, hangs in eu-west-1b" — which reads as a network fault.
+aws efs describe-mount-targets --file-system-id fs-0abc \\
+  --query 'MountTargets[].[AvailabilityZoneName,SubnetId,IpAddress,LifeCycleState]' \\
+  --output table
+
+# The mount target's security group must allow inbound TCP 2049 (NFS)
+# from the instances' security group — by reference, not by CIDR.
+aws efs describe-mount-target-security-groups --mount-target-id fsmt-0abc`}
+/>
+
+<Callout type="cost">
+An EFS filesystem in Standard costs several times what the same data costs on EBS, and many times what it costs in S3. That premium is buying concurrent POSIX access. If only one instance ever mounts it, you are paying for a property you are not using.
+</Callout>
+
+<Decision
+  question="A containerised application on Fargate needs a shared directory for user uploads, readable by every task. Which storage?"
+  options={[
+    { id: 'a', text: 'EFS, mounted into each task' },
+    { id: 'b', text: 'S3, with the application reading and writing objects' },
+    { id: 'c', text: 'An EBS volume attached to the ECS cluster' },
+  ]}
+  answer="b"
+  reveal="(c) is not available — Fargate tasks have no host to attach a volume to, which is part of what you gave up for not managing instances. (a) genuinely works and is the standard answer when an application *requires* a filesystem path: legacy code, a library that expects to open a file. But 'user uploads' written whole and read whole is object storage by definition, and (b) avoids the mount targets, the NFS security group, the per-GB premium and the throughput model entirely. Pick (a) only when the code cannot be changed to speak S3."
+/>
+
+## The decision this enables
+
+Shared filesystems are for code that requires a filesystem. Before reaching for one, check whether the application could simply speak S3 — because it is cheaper, Regional by default, and has nothing to mount.

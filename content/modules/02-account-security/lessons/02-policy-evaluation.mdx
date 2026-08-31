@@ -1,0 +1,121 @@
+---
+slug: policy-evaluation
+title: Policy evaluation logic
+summary: The fixed order IAM uses to reach allow or deny, why an explicit deny is final, and how to read a policy without guessing.
+estimatedMinutes: 15
+concepts: [policy-evaluation, identity-policy, resource-policy, scp, permission-boundary]
+---
+
+Most IAM confusion is not about syntax. It is about not knowing the order things are evaluated in — so a permission appears to work sometimes, and nobody can say why.
+
+The order is fixed and short.
+
+<Diagram id="policy-evaluation" />
+
+## The rules, in priority order
+
+1. **Everything starts denied.** No policy, no access. There is no implicit allow anywhere in IAM.
+2. **An explicit `Deny` anywhere wins immediately.** Not "usually". Nothing further down can overturn it.
+3. **Service control policies set a ceiling.** They never grant. If the SCP does not allow the action, it does not matter what the account's own policies say.
+4. **A resource-based policy can allow outright.** It is the only kind that names a principal, and in the same account it can be sufficient on its own.
+5. **Permissions boundaries and session policies are also ceilings.** Same logic as SCPs, different scope.
+6. **An identity-based policy allows.** If we reach here and nothing allows, the implicit deny stands.
+
+<Callout type="exam">
+Two phrases decide most exam questions on this topic. "Explicit deny" means the answer is deny, regardless of everything else in the scenario. "The SCP does not allow it" means deny, even if the account administrator has `AdministratorAccess`.
+</Callout>
+
+## Identity-based versus resource-based
+
+<Compare
+  columns={['Identity-based policy', 'Resource-based policy']}
+  rows={[
+    { label: 'Attached to', values: ['A user, group or role', 'The resource — bucket, queue, key, role'] },
+    { label: 'Answers', values: ['What may this principal do?', 'Who may act on this thing?'] },
+    { label: 'Has a Principal element', values: ['No — the attachment is the principal', 'Yes, and it is required'] },
+    { label: 'Cross-account', values: ['Needs the other side to allow it too', 'Can grant on its own, in some services'] },
+    { label: 'Which services', values: ['All', 'S3, SQS, SNS, KMS, Secrets Manager, roles, and a few more'] },
+    { label: 'Good for', values: ['"The app tier may read from these buckets"', '"This bucket may be read by that account"'] },
+  ]}
+  chooseWhen={[
+    'You are describing what a workload or a person is allowed to do, across many resources.',
+    'You are describing who may reach one specific resource — especially across an account boundary.',
+  ]}
+/>
+
+The two combine differently depending on whether an account boundary is crossed:
+
+- **Same account:** either one allowing is enough.
+- **Cross-account:** **both** sides must allow. The resource policy in the target account, and an identity policy in the calling account.
+
+<Callout type="gotcha">
+That asymmetry is the single most common cause of "the bucket policy looks right and it still says access denied". Cross-account is an AND, not an OR — and the failure is usually on the caller's side, where nobody thought to look because they were editing the bucket.
+</Callout>
+
+## Reading a policy without guessing
+
+A statement has five parts worth checking, in this order:
+
+<Snippet
+  lang="json"
+  filename="read-me.json"
+  code={`{
+  "Effect": "Allow",              // 1. allow or deny — deny always wins
+  "Principal": {                   // 2. resource policies only; WHO
+    "AWS": "arn:aws:iam::222222222222:role/reporting"
+  },
+  "Action": ["s3:GetObject"],      // 3. exactly which API calls
+  "Resource": [                    // 4. exactly which things
+    "arn:aws:s3:::reports-eu/2026/*"
+  ],
+  "Condition": {                   // 5. and only when this is true
+    "IpAddress": { "aws:SourceIp": "203.0.113.0/24" },
+    "Bool": { "aws:SecureTransport": "true" }
+  }
+}`}
+/>
+
+Two details in `Resource` that trip people up constantly:
+
+- `arn:aws:s3:::my-bucket` is the **bucket**. It permits `ListBucket`.
+- `arn:aws:s3:::my-bucket/*` is the **objects**. It permits `GetObject`.
+
+They are different resources. A policy with only the first cannot read an object; a policy with only the second cannot list the bucket. Nearly every "I can download but not browse" report is this.
+
+## Conditions are where least privilege actually happens
+
+Broad actions become narrow through conditions, not through shorter action lists.
+
+<Compare
+  columns={['Narrowing by action', 'Narrowing by condition']}
+  rows={[
+    { label: 'Example', values: ['s3:GetObject instead of s3:*', 'Any action, only from the corporate network'] },
+    { label: 'Survives new API calls', values: ['No — a new action is not covered, for better or worse', 'Yes — the constraint is orthogonal'] },
+    { label: 'Expresses "only with MFA"', values: ['Cannot', 'aws:MultiFactorAuthPresent'] },
+    { label: 'Expresses "only this team’s resources"', values: ['Only by listing every ARN', 'aws:ResourceTag matching aws:PrincipalTag'] },
+    { label: 'Maintenance', values: ['Edited every time the app changes', 'Written once'] },
+  ]}
+  chooseWhen={[
+    'You know the exact API calls a workload needs — start here, always.',
+    'The restriction is about circumstance rather than capability: network, MFA, time, tags, encryption in transit.',
+  ]}
+/>
+
+<Callout type="security">
+Attribute-based access control — `aws:PrincipalTag` matched against `aws:ResourceTag` — is how large organisations avoid a policy per team. One policy says "you may act on resources tagged with your own team", and it never needs editing when a team is added.
+</Callout>
+
+<Decision
+  question="A role has AdministratorAccess. An SCP on its account's OU denies all actions outside eu-west-1 and eu-central-1. The role calls ec2:RunInstances in us-east-1. What happens?"
+  options={[
+    { id: 'a', text: 'Allowed — AdministratorAccess permits everything' },
+    { id: 'b', text: 'Denied by the SCP' },
+    { id: 'c', text: 'Allowed, but the instance is created in the nearest permitted Region' },
+  ]}
+  answer="b"
+  reveal="(c) is not a thing — AWS never silently relocates a request. (a) is the intuition an account administrator arrives with and it is exactly backwards: an SCP is a ceiling, and no identity policy inside the account can raise it. AdministratorAccess means 'everything the account may do', and the SCP is what defines that set. This is precisely why Region-restriction SCPs are the standard first guardrail in an organisation — they cannot be worked around from inside."
+/>
+
+## The decision this enables
+
+Handed any policy and any request, you can walk the order and produce an answer instead of a guess — and, when the answer is deny, say which of the six steps produced it.

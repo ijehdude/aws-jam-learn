@@ -1,0 +1,30 @@
+slug: containers
+number: 9
+title: "Containers & Microservices"
+frame: >
+  A monolith takes forty minutes to deploy and one team's change blocks four
+  others. Somebody proposes breaking it into twelve services. Six months later
+  a single page load makes nine network calls, three teams are on call for the
+  same outage, and nobody can say which service is slow.
+estimatedMinutes: 80
+objectives:
+  - Name what microservices buy and what they charge, in the specific case in front of you
+  - Choose between ECS on EC2, ECS on Fargate and EKS from the constraint that decides it
+  - Read a task definition and say what would fail at runtime
+  - Choose a service discovery mechanism, and know why hardcoding an address is not one
+  - Use tracing to find the slow hop in a chain nobody can reason about
+domains: [performant, resilient, cost]
+concepts:
+  - microservice-tradeoff
+  - container-image
+  - ecr
+  - ecs
+  - eks
+  - fargate
+  - task-definition
+  - service-discovery
+  - sidecar
+  - xray
+  - compute-decision
+  - observability
+prerequisites: [fundamentals, compute, networking-1]

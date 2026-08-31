@@ -1,0 +1,35 @@
+slug: capstone
+number: 14
+title: "Capstone: Multi-Tier Architecture"
+frame: >
+  A retailer has bought a competitor. The acquired platform is a single
+  monolith on two oversized instances in one availability zone, with a
+  database on the same box, credentials in an environment file, and a nightly
+  cron job that emails a CSV to the warehouse. Trading peaks are twenty times
+  the baseline. You have been asked for a target architecture, and the board
+  wants to know what it costs before they approve it.
+estimatedMinutes: 75
+objectives:
+  - Design an address plan that survives a merger with another VPC
+  - Place a three-tier application across availability zones so no single failure takes it down
+  - Replace a brittle cron integration with an event pipeline that tolerates failure
+  - Justify each choice against a stated constraint rather than a preference
+  - Recognise which decisions are reversible and which must be right the first time
+domains: [secure, resilient, performant, cost]
+concepts:
+  - address-planning
+  - multi-tier-vpc
+  - nat-gateway
+  - security-group
+  - availability-zone
+  - alb
+  - auto-scaling
+  - multi-az
+  - event-driven
+  - dlq
+  - idempotency
+  - least-privilege
+  - secrets-manager
+  - savings-plan
+  - rpo-rto
+prerequisites: [networking-1, compute, databases, monitoring-scaling, serverless, backup-recovery]

@@ -1,0 +1,71 @@
+---
+slug: ip-addressing
+title: Addressing and CIDR
+summary: Read a CIDR block at a glance, size one against real growth, and pick a range that will not collide with the network you have to peer with in two years.
+estimatedMinutes: 12
+concepts: [cidr, address-planning, reserved-addresses]
+---
+
+Nearly every painful VPC migration starts the same way: someone picked `10.0.0.0/16` because it was the default, and three years later it overlaps with the network of the company that just got acquired. Addressing is the one decision in this module you cannot cheaply undo.
+
+## Reading a block
+
+A CIDR block is an address plus a prefix length. The prefix length says how many leading bits are **fixed**. Everything left over is yours to allocate.
+
+<Diagram id="cidr-anatomy" />
+
+Two facts carry most of the weight:
+
+- A **bigger prefix number means a smaller block**. A `/24` is smaller than a `/16`.
+- Each step up in prefix length **halves** the block. `/16` → `/17` → `/18`, and so on.
+
+<Callout type="exam">
+Memorise three anchors and interpolate from them: `/16` is 65,536 addresses, `/24` is 256, `/28` is 16. Everything else is a doubling or halving away.
+</Callout>
+
+## What AWS takes off the top
+
+AWS reserves **five addresses in every subnet** — the network address, the VPC router, the DNS resolver, one held for future use, and the broadcast address. They are not optional and not recoverable.
+
+So a `/24` gives you 251 usable addresses, not 256. A `/28` — the smallest subnet AWS permits — gives you 11.
+
+<Callout type="gotcha">
+Eleven usable addresses sounds like plenty for a small service until an Auto Scaling group tries to add capacity during a deployment and every launch fails with `InsufficientFreeAddressesInSubnet`. Size for the peak of a rolling deploy, not for steady state.
+</Callout>
+
+## Picking a range that survives
+
+VPC CIDRs must come from the private ranges: `10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`. A VPC block can be between `/16` and `/28`.
+
+The constraint that actually bites is this: **two networks with overlapping CIDRs cannot be peered, connected by Transit Gateway, or joined over a VPN.** Not "will be hard to connect" — cannot.
+
+<Compare
+  columns={['Take the default 10.0.0.0/16', 'Allocate from a planned scheme']}
+  rows={[
+    { label: 'Time to first VPC', values: ['Seconds', 'A morning with a spreadsheet'] },
+    { label: 'Peering a second VPC later', values: ['Collides with the next default', 'Just works'] },
+    { label: 'Merging with an acquired network', values: ['Re-IP or proxy everything', 'Usually fine'] },
+    { label: 'On-prem VPN', values: ['Corporate nets love 10.0.0.0/16', 'Reserved a distinct range'] },
+  ]}
+  chooseWhen={[
+    'A genuinely throwaway sandbox that will never connect to anything else.',
+    'Anything that might one day peer, connect to on-prem, or outlive its first team.',
+  ]}
+/>
+
+A workable scheme: give each environment its own second octet range, each Region a slice within it, and leave gaps. `10.20.0.0/16` for production in eu-west-1, `10.21.0.0/16` for production in us-east-1, `10.60.0.0/16` for staging. Boring, and it never collides.
+
+<Decision
+  question="You need a subnet for an Auto Scaling group that runs 12 instances at steady state and briefly doubles during a rolling deployment. Which prefix do you choose?"
+  options={[
+    { id: 'a', text: '/28 — 16 addresses' },
+    { id: 'b', text: '/27 — 32 addresses' },
+    { id: 'c', text: '/24 — 256 addresses' },
+  ]}
+  answer="c"
+  reveal="A /28 leaves 11 usable — the rolling deploy needs 24 and fails outright. A /27 leaves 27 usable, which survives today and breaks the moment the fleet grows by a third. A /24 leaves 251, costs you nothing (addresses inside a VPC are free), and buys years of headroom. Subnets are cheap; re-addressing a live subnet is not."
+/>
+
+## The decision this enables
+
+When someone asks for "a VPC in the new account", the question you ask back is not *how big* — it's **what will this ever need to talk to?** That answer picks the range. Size comes second, and when in doubt you size up, because unused address space costs nothing.

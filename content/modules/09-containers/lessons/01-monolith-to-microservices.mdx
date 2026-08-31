@@ -1,0 +1,91 @@
+---
+slug: monolith-to-microservices
+title: What microservices actually cost
+summary: The specific things you buy, the specific things you pay, and the honest test for whether the trade is worth making here.
+estimatedMinutes: 12
+concepts: [microservice-tradeoff, observability]
+---
+
+Microservices are usually argued about in the abstract, which is why the arguments never end. The trade is concrete, and both sides of it are.
+
+## What you buy
+
+**Independent deployment.** A team ships without coordinating with four others. This is the real prize and it is worth a great deal.
+
+**Independent scaling.** The image-processing service scales to forty while the settings page stays at two.
+
+**Independent technology.** One service can use a different language or database, where that genuinely matters.
+
+**Fault isolation** — *if* you built it. A service that fails without taking its callers down is fault isolation. A service that fails and cascades is a distributed monolith with extra latency.
+
+## What you pay
+
+<Compare
+  columns={['In a monolith', 'Across services']}
+  rows={[
+    { label: 'A function call', values: ['Nanoseconds, cannot fail', 'Milliseconds, fails in several ways'] },
+    { label: 'A transaction', values: ['ACID, one database', 'A saga, with compensating actions you write'] },
+    { label: 'Debugging a slow request', values: ['A stack trace', 'A distributed trace, if you built one'] },
+    { label: 'A schema change', values: ['A migration', 'A migration plus two deploys, in order'] },
+    { label: 'Running it locally', values: ['Start the app', 'Start twelve things, or mock eleven'] },
+    { label: 'On-call', values: ['One team', 'Whoever owns the service that broke, once you know which'] },
+  ]}
+  chooseWhen={[
+    'One team, one deployment cadence, a codebase that is not the bottleneck.',
+    'Several teams blocking each other, or one component whose scaling profile is genuinely different.',
+  ]}
+/>
+
+<Callout type="gotcha">
+The failure mode is a **distributed monolith**: services that must be deployed together, share a database, and cascade on failure. It has every cost of microservices and none of the benefits. The test is simple — can you deploy service A without deploying B? If not, they are one service that has been given a network in the middle.
+</Callout>
+
+## The honest test
+
+Before splitting anything, three questions:
+
+1. **Is deployment coupling actually the problem?** If one team owns the whole thing, splitting adds network calls to solve a coordination problem you do not have.
+2. **Does this boundary follow the data?** A service that cannot answer a question without calling three others has been drawn in the wrong place.
+3. **Can you observe it?** Without distributed tracing and a correlation id, a twelve-service system is undebuggable, and adding those afterwards is much harder.
+
+## Start with the seam that hurts
+
+The successful migrations do not start with a diagram of twelve services. They extract **one** component — usually the one with a different scaling profile or a different release cadence — and leave the rest alone.
+
+<Snippet
+  lang="text"
+  filename="strangler.txt"
+  code={`Before
+  ┌──────────────────────────────────┐
+  │ monolith                          │
+  │  orders · billing · IMAGES · auth │  images: 40x the CPU,
+  └──────────────────────────────────┘  released twice a year
+
+After the first extraction
+  ┌───────────────────────────┐    ┌──────────────┐
+  │ monolith                   │───▶│ images       │  scales independently
+  │  orders · billing · auth    │    │ own cadence  │  fails independently
+  └───────────────────────────┘    └──────────────┘
+
+Not twelve services. One, chosen because its scaling profile
+genuinely differed. The monolith is still there, and that is fine.`}
+/>
+
+<Callout type="cost">
+Twelve services is twelve pipelines, twelve dashboards, twelve on-call rotations or one very confused one, and twelve sets of dependencies to patch. That overhead is roughly fixed per service and it is the cost people forget when counting only the infrastructure.
+</Callout>
+
+<Decision
+  question="A team of six maintains one application, deploys twice a week without conflict, and finds the codebase manageable. They want to move to microservices for scalability. What do you ask first?"
+  options={[
+    { id: 'a', text: 'Which component has a scaling profile the others do not?' },
+    { id: 'b', text: 'How will you handle distributed transactions?' },
+    { id: 'c', text: 'Which orchestrator will you use?' },
+  ]}
+  answer="a"
+  reveal="(c) is where these conversations usually start and it is the last question, not the first. (b) is a real cost and it presumes the split is already justified. (a) is the one that tests the premise: 'scalability' in a monolith is usually solved by running more copies of it, which is far cheaper than splitting. If exactly one component needs forty times the CPU, extract that one. If none does, the honest answer may be that this team does not have the problem microservices solve — they deploy twice a week without conflict, which is the outcome most microservice migrations are chasing."
+/>
+
+## The decision this enables
+
+You can answer "should we split this?" with a specific reason rather than a preference — and you can name what the split will cost, before the team finds out by living it.

@@ -1,0 +1,106 @@
+---
+slug: systems-manager
+title: Systems Manager
+summary: Operating a fleet without inbound ports, SSH keys or a bastion — and the four capabilities that matter most.
+estimatedMinutes: 12
+concepts: [systems-manager, session-manager, patch-manager, parameter-store]
+---
+
+Systems Manager is a collection of loosely related tools with one thing in common: they work through an **agent making outbound calls**, so nothing needs an inbound port, a public IP, or a key pair.
+
+That single property removes the bastion host from most architectures.
+
+## Session Manager
+
+Shell access to an instance, brokered by AWS.
+
+<Compare
+  columns={['SSH via a bastion', 'Session Manager']}
+  rows={[
+    { label: 'Inbound port', values: ['22, from somewhere', 'None'] },
+    { label: 'Key material', values: ['Distributed and rotated by you', 'None'] },
+    { label: 'Bastion to patch', values: ['Yes', 'No'] },
+    { label: 'Who may connect', values: ['Whoever holds the key', 'Whoever IAM allows — per instance, by tag'] },
+    { label: 'Audit', values: ['On the bastion, if configured', 'CloudTrail, plus full session logs to S3 or CloudWatch'] },
+    { label: 'Works in a private subnet', values: ['Via the bastion', 'Yes, over VPC endpoints, with no internet at all'] },
+  ]}
+  chooseWhen={[
+    'A protocol Session Manager cannot carry, or a compliance regime that requires a specific jump host.',
+    'Everything else. This is the default, and it removes an entire class of exposure.',
+  ]}
+/>
+
+<Callout type="security">
+The instance needs `AmazonSSMManagedInstanceCore` on its role and network access to the SSM endpoints — either through a NAT gateway or, better, through interface VPC endpoints so the instance needs no internet route at all. That combination gives you shell access to an instance that cannot reach the internet and cannot be reached from it.
+</Callout>
+
+## Parameter Store and Secrets Manager
+
+Both hold configuration. They differ on rotation, and that is the deciding question.
+
+<Compare
+  columns={['Parameter Store', 'Secrets Manager']}
+  rows={[
+    { label: 'Cost', values: ['Standard parameters free', 'Per secret, per month'] },
+    { label: 'Rotation', values: ['You build it', 'Built in, with Lambda'] },
+    { label: 'Database integration', values: ['Manual', 'Native for RDS, Redshift, DocumentDB'] },
+    { label: 'Cross-account', values: ['Via a shared advanced parameter', 'Via a resource policy'] },
+    { label: 'Versioning', values: ['Yes', 'Yes, with staging labels'] },
+    { label: 'Good for', values: ['Config, feature flags, non-rotating secrets', 'Database credentials, API keys that must rotate'] },
+  ]}
+  chooseWhen={[
+    'The value is configuration, or a secret nobody requires you to rotate automatically.',
+    'A regulator or a policy requires rotation, or the credential is for a database Secrets Manager understands natively.',
+  ]}
+/>
+
+<Callout type="cost">
+Parameter Store standard parameters are free and Secrets Manager is charged per secret per month. A team that puts four hundred config values in Secrets Manager because "it sounds more secure" has a recurring bill for something Parameter Store does at no cost. Rotation is what you are paying for; if you do not need it, do not buy it.
+</Callout>
+
+## Patch Manager
+
+A patch baseline defines which patches are approved, after how many days, and with which exceptions. A maintenance window says when they are applied. A patch group ties instances to a baseline by tag.
+
+The value is not the patching itself — it is the **report**. "Which of our instances are missing a critical patch?" is a question most estates cannot answer, and Patch Manager answers it as a compliance view.
+
+## Run Command and Automation
+
+**Run Command** executes a document across a fleet — restart a service, collect a file, apply a config change — with IAM controlling who may run what on which instances, and the whole thing logged.
+
+**Automation** is the same idea for multi-step operational procedures: create a snapshot, stop the instance, change the type, start it, verify. It is the runbook, executable, with rollback.
+
+<Snippet
+  lang="bash"
+  filename="fleet-ops.sh"
+  code={`# No SSH, no bastion, no key. IAM decides who may do this.
+aws ssm start-session --target i-0abc123
+
+# Run a command across a tagged fleet, with the output captured.
+aws ssm send-command \\
+  --document-name AWS-RunShellScript \\
+  --targets Key=tag:Environment,Values=production \\
+  --parameters 'commands=["systemctl restart app"]' \\
+  --output-s3-bucket-name ops-command-output
+
+# The question most estates cannot answer.
+aws ssm describe-instance-patch-states-for-patch-group \\
+  --patch-group production \\
+  --query 'InstancePatchStates[?MissingCount>\`0\`].[InstanceId,MissingCount,FailedCount]' \\
+  --output table`}
+/>
+
+<Decision
+  question="An auditor asks how you would prove who accessed a production instance last month, and what they did. Your fleet uses SSH keys distributed to engineers through a bastion. What do you say?"
+  options={[
+    { id: 'a', text: 'CloudTrail records every SSH session to the bastion' },
+    { id: 'b', text: 'You cannot fully answer it, and Session Manager would' },
+    { id: 'c', text: 'The bastion’s auth logs identify the key used' },
+  ]}
+  answer="b"
+  reveal="(a) is untrue — SSH is not an AWS API call, so CloudTrail never sees it. (c) is the honest partial answer: auth logs record which key connected, which tells you the key rather than the person, assumes the logs were shipped somewhere immutable, and says nothing about what was typed afterwards. (b) is the answer worth giving, because it comes with a fix: Session Manager authenticates through IAM so the identity is a person, records the connection in CloudTrail, and can stream the full session transcript to S3 or CloudWatch Logs."
+/>
+
+## The decision this enables
+
+Before adding a bastion, a key pair or an inbound rule for administration, you can ask whether Systems Manager already does it — and the answer is usually yes, with better audit and less to defend.

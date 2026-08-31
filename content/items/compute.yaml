@@ -1,0 +1,978 @@
+# Module 4 — Compute.
+
+- id: comp-family-choice-01
+  type: mcq
+  module: compute
+  domain: performant
+  concepts: [ec2-family, instance-sizing]
+  difficulty: easy
+  stem: >
+    An in-memory analytics service holds a 400 GB working set and is limited by
+    how much data it can keep resident. Which instance family fits?
+  options:
+    - id: a
+      text: "R family — memory optimised"
+      correct: true
+      why: >
+        R instances offer roughly 8 GB of memory per vCPU, which is the ratio a
+        workload bounded by resident data needs.
+    - id: b
+      text: "C family — compute optimised"
+      correct: false
+      why: >
+        C instances give about 2 GB per vCPU. Reaching 400 GB of memory would
+        mean buying far more CPU than the workload uses.
+      constraint_flip: >
+        C is exactly right when the same analytics workload is bounded by
+        computation over a small working set — heavy aggregation on data that
+        already fits comfortably.
+    - id: c
+      text: "I family — storage optimised"
+      correct: false
+      why: >
+        I instances provide fast local NVMe. That helps when the bottleneck is
+        disk IOPS, not when the requirement is holding data in RAM.
+      constraint_flip: >
+        I is the right family if the working set outgrows economic memory and
+        the design shifts to a local-SSD-backed index — a genuine architecture
+        change with a different family behind it.
+    - id: d
+      text: "T family — burstable"
+      correct: false
+      why: >
+        Burstable instances are about CPU credits and come in small sizes. They
+        do not address a large memory requirement.
+      constraint_flip: >
+        T is right for the small, mostly idle services around this one — the
+        admin API or the metrics exporter, where low average CPU is the
+        defining characteristic.
+  explanation: >
+    The family encodes a ratio. Name the resource that runs out first, then pick
+    the family that sells it cheaply.
+  reference:
+    - label: "Amazon EC2 instance types"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-types.html"
+  variants: 3
+
+- id: comp-burstable-throttle-02
+  type: scenario
+  module: compute
+  domain: performant
+  concepts: [burstable, instance-sizing]
+  difficulty: hard
+  stem: >
+    A t3.medium web server shows 25% average CPU utilisation in CloudWatch.
+    Users report severe intermittent slowness every afternoon. The application
+    logs show no errors. What do you investigate?
+  options:
+    - id: a
+      text: "The CPUCreditBalance metric — the instance is likely throttled to its baseline"
+      correct: true
+      why: >
+        T-family instances earn credits below a baseline and spend them above
+        it. Once the balance hits zero the instance is capped, and CPUUtilization
+        looks healthy because it is using everything it is allowed.
+    - id: b
+      text: "The instance is undersized; move to a larger type in the same family"
+      correct: false
+      why: >
+        25% average CPU is not the profile of an undersized instance by that
+        metric, which is exactly what makes this incident confusing.
+      constraint_flip: >
+        Undersizing is the right diagnosis when CPUUtilization is genuinely
+        pinned near 100% during the slow periods — a completely different
+        shape in the same graph.
+    - id: c
+      text: "The EBS volume has exhausted its burst credits"
+      correct: false
+      why: >
+        A plausible second suspect that produces a similar shape, and it is not
+        indicated here — the instance family is the stronger tell.
+      constraint_flip: >
+        gp2 burst exhaustion is precisely this diagnosis on a different
+        resource, and worth checking whenever the instance is not burstable or
+        the credit balance is healthy.
+    - id: d
+      text: "The Auto Scaling group is not scaling because the CPU alarm never fires"
+      correct: false
+      why: >
+        This describes a consequence rather than a cause, and the scenario
+        involves a single server rather than a group.
+      constraint_flip: >
+        A scaling alarm keyed to the wrong metric is a genuine and common fault
+        in a fleet — and on burstable instances the alarm should watch credit
+        balance rather than utilisation, which is the same underlying lesson.
+  explanation: >
+    On burstable instances CPUUtilization can look healthy while the instance is
+    throttled. Alarm on CPUCreditBalance, then choose between T-unlimited mode
+    and leaving the burstable family.
+  reference:
+    - label: "Burstable performance instances"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances.html"
+  variants: 2
+
+- id: comp-spot-batch-03
+  type: tradeoff
+  module: compute
+  domain: cost
+  concepts: [spot, on-demand, reserved-instance]
+  difficulty: easy
+  priority: cost
+  stem: >
+    A nightly batch job runs four hours on 40 instances and can resume from a
+    checkpoint if interrupted. Cost is the stated priority. Which purchase
+    option?
+  options:
+    - id: a
+      text: "Spot, with diversified instance types across zones"
+      correct: true
+      why: >
+        The workload explicitly tolerates interruption, which is the only
+        requirement Spot imposes. Diversifying across types and zones means a
+        single capacity pool reclamation degrades throughput rather than
+        stopping the job.
+    - id: b
+      text: "Reserved Instances, because the schedule is predictable"
+      correct: false
+      why: >
+        A reservation bills 24 hours a day. Reserving for a job that runs four
+        hours means paying for twenty idle ones.
+      constraint_flip: >
+        A reservation is right for the part of the fleet that runs
+        continuously — the always-on baseline underneath this batch work.
+    - id: c
+      text: "On-Demand, so the job is guaranteed to finish before morning"
+      correct: false
+      why: >
+        Safe, and it leaves roughly 70% on the table for a workload that has
+        already said it can restart from a checkpoint.
+      constraint_flip: >
+        On-Demand becomes correct if the deadline is contractual and the job
+        cannot tolerate the throughput variance — or as a small base underneath
+        a mostly-Spot fleet.
+    - id: d
+      text: "A Compute Savings Plan sized to the batch fleet"
+      correct: false
+      why: >
+        A Savings Plan commits to an hourly spend. Sizing it to a fleet that
+        exists four hours a day means paying for it the other twenty.
+      constraint_flip: >
+        A Compute Savings Plan is exactly right for steady, always-on capacity
+        that might change instance family — which is most production fleets and
+        not this one.
+  explanation: >
+    "Can be interrupted", "fault-tolerant" and "flexible start and end times"
+    all point at Spot. Predictable schedule is not the same as continuous
+    running, and confusing the two is what makes reservations expensive.
+  reference:
+    - label: "Spot Instances"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-spot-instances.html"
+  variants: 2
+
+- id: comp-savings-plan-04
+  type: mcq
+  module: compute
+  domain: cost
+  concepts: [savings-plan, reserved-instance]
+  difficulty: medium
+  stem: >
+    A team expects to keep spending about the same on compute for three years
+    but plans to migrate from x86 to Graviton and possibly to Fargate. Which
+    commitment fits?
+  options:
+    - id: a
+      text: "A Compute Savings Plan"
+      correct: true
+      why: >
+        It commits to a dollar amount per hour rather than a configuration, and
+        applies across instance families, sizes, Regions, and to Fargate and
+        Lambda as well. The migration keeps the discount.
+    - id: b
+      text: "Standard Reserved Instances for the current instance types"
+      correct: false
+      why: >
+        A Standard RI is locked to a family and Region. Migrating to Graviton
+        would strand it.
+      constraint_flip: >
+        A Standard RI is right when the configuration genuinely is fixed for
+        years and you may want to sell it in the Marketplace — an option
+        Savings Plans do not offer.
+    - id: c
+      text: "An EC2 Instance Savings Plan"
+      correct: false
+      why: >
+        It gives a deeper discount and is locked to an instance family within a
+        Region — so it would not follow the workload to Fargate.
+      constraint_flip: >
+        An EC2 Instance Savings Plan is the better choice when the family is
+        settled and you want the extra few percentage points that flexibility
+        costs.
+    - id: d
+      text: "On-Demand Capacity Reservations"
+      correct: false
+      why: >
+        Capacity reservations guarantee availability in a zone. They provide no
+        discount at all on their own.
+      constraint_flip: >
+        A capacity reservation is exactly right when the requirement is
+        guaranteed capacity for a failover event — and it combines with a
+        Savings Plan, which supplies the discount it lacks.
+  explanation: >
+    Savings Plans commit to spend; Reserved Instances commit to configuration.
+    When the architecture is expected to change, commit to the thing that will
+    not.
+  reference:
+    - label: "Savings Plans"
+      url: "https://docs.aws.amazon.com/savingsplans/latest/userguide/what-is-savings-plans.html"
+  variants: 2
+
+- id: comp-commitment-order-05
+  type: ordering
+  module: compute
+  domain: cost
+  concepts: [instance-sizing, savings-plan, compute-decision]
+  difficulty: medium
+  stem: >
+    A fleet costs $31,000 a month and averages 8% CPU. Arrange the cost
+    reduction steps in the order that preserves the most saving.
+  constraint_flip: >
+    This order assumes you have time. If a commitment is expiring next week and
+    renewal is the only lever available, buying a short one-year Compute
+    Savings Plan sized to the trough first — then right-sizing underneath it —
+    is the pragmatic inversion, because a flexible plan keeps applying as the
+    fleet shrinks.
+  steps:
+    - id: off
+      text: "Turn off what nobody is using"
+      why: >
+        Free, immediate, and it shrinks everything downstream. Unattached
+        volumes, idle Elastic IPs, and non-production out of hours.
+    - id: size
+      text: "Right-size what remains, from p95 utilisation"
+      why: >
+        At 8% average CPU the fleet is probably several times larger than it
+        needs to be. Every later step operates on this smaller number.
+    - id: modernise
+      text: "Move to newer generations and Graviton"
+      why: >
+        Typically 20% cheaper for better performance, and best done before a
+        commitment because a Reserved Instance would not follow.
+    - id: replatform
+      text: "Re-platform the obvious candidates"
+      why: >
+        Idle, short-lived workloads to Lambda; batch to Spot. Only the ones the
+        utilisation data makes obvious.
+    - id: commit
+      text: "Commit to whatever survived, sized to the trough"
+      why: >
+        Last. Committing before the fleet is right locks the over-provisioning
+        in for one to three years.
+  explanation: >
+    The order is the lesson. A team that buys a three-year commitment for an
+    over-provisioned fleet has converted a fixable problem into a contractual
+    one.
+  reference:
+    - label: "AWS Compute Optimizer"
+      url: "https://docs.aws.amazon.com/compute-optimizer/latest/ug/what-is-compute-optimizer.html"
+  variants: 0
+
+- id: comp-lambda-fit-06
+  type: scenario
+  module: compute
+  domain: cost
+  concepts: [compute-decision, lambda, fargate]
+  difficulty: medium
+  stem: >
+    An image-processing job takes 90 seconds per image, needs 4 GB of memory,
+    and receives about 400 images a day in unpredictable bursts. Which compute
+    model fits best?
+  options:
+    - id: a
+      text: "Lambda, triggered by an S3 event notification"
+      correct: true
+      why: >
+        Ninety seconds is well inside the fifteen-minute ceiling, 4 GB is well
+        inside the 10 GB limit, and 400 invocations a day means roughly ten
+        hours of compute per month. Idle time dominates, so per-invocation
+        billing wins decisively.
+    - id: b
+      text: "An EC2 Auto Scaling group consuming from an SQS queue"
+      correct: false
+      why: >
+        It means either an instance running all day for ten hours of work, or
+        scaling machinery built to manage the troughs.
+      constraint_flip: >
+        This becomes the right shape if images arrived continuously all day —
+        there the instance is busy, per-second instance billing beats
+        per-invocation, and a commitment discount becomes available.
+    - id: c
+      text: "Fargate tasks launched per batch"
+      correct: false
+      why: >
+        Defensible, and it adds tens of seconds of task startup per burst plus
+        a container build pipeline, for no benefit at this volume.
+      constraint_flip: >
+        Fargate is right the moment one image takes longer than fifteen
+        minutes, or the processing needs a large local scratch disk that
+        Lambda's /tmp cannot provide.
+    - id: d
+      text: "A single EC2 instance running a polling worker"
+      correct: false
+      why: >
+        Simple, and it pays for 24 hours a day of an instance doing ten hours
+        of work a month, with no redundancy.
+      constraint_flip: >
+        A single always-on worker is reasonable when the work is continuous and
+        modest, and a brief outage during instance replacement is acceptable.
+  explanation: >
+    Two questions decide it: how long does one unit of work run, and what
+    fraction of the time is the compute idle. Ninety seconds and mostly idle is
+    the Lambda quadrant.
+  reference:
+    - label: "AWS Lambda quotas"
+      url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html"
+  variants: 2
+
+- id: comp-lambda-limit-07
+  type: fill
+  module: compute
+  domain: performant
+  concepts: [lambda, compute-decision]
+  difficulty: easy
+  stem: >
+    What is the maximum execution duration of a single AWS Lambda invocation,
+    in minutes?
+  unit: minutes
+  constraint_flip: >
+    The ceiling only matters for synchronous, single-invocation work. Split the
+    same job into a Step Functions state machine and the individual Lambda
+    functions stay well under the limit while the overall workflow can run for
+    up to a year — which is how long-running orchestration is done without
+    leaving serverless.
+  answer:
+    accept: ["15", "fifteen"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "5"
+        why: >
+          Five minutes was the original limit when Lambda launched. It was
+          raised to fifteen in 2018.
+        constraint_flip: >
+          Five minutes is still the right number to remember for the default
+          API Gateway integration timeout you will hit first — 29 seconds — if
+          the function is behind a synchronous HTTP call.
+      - value: "60"
+        why: >
+          An hour is the Fargate-style expectation. Lambda stops at fifteen
+          minutes.
+  explanation: >
+    Fifteen minutes. It is the first ceiling to check when considering Lambda,
+    because it rules the option in or out before any other consideration.
+  reference:
+    - label: "Lambda quotas"
+      url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html"
+  variants: 2
+
+- id: comp-placement-cluster-08
+  type: mcq
+  module: compute
+  domain: performant
+  concepts: [placement-group]
+  difficulty: medium
+  stem: >
+    A 200-node distributed training job exchanges gradients between nodes every
+    few seconds. Which placement strategy fits, and what does it cost you?
+  options:
+    - id: a
+      text: "Cluster, in one Availability Zone — at the cost of losing the whole group to a rack failure"
+      correct: true
+      why: >
+        Cluster packs instances onto adjacent hardware for the lowest
+        node-to-node latency and up to 10 Gbps single-flow bandwidth. The
+        reduced availability is acceptable for a checkpointed training run.
+    - id: b
+      text: "Spread, across three Availability Zones — at the cost of higher latency"
+      correct: false
+      why: >
+        Spread is capped at seven instances per Availability Zone, so 200 nodes
+        cannot be expressed in it at all.
+      constraint_flip: >
+        Spread is exactly right for a small set of critical, independent
+        servers — three domain controllers or a pair of licence servers — where
+        no two must share hardware.
+    - id: c
+      text: "Partition, with one partition per zone — at the cost of complexity"
+      correct: false
+      why: >
+        Partition deliberately separates groups onto different racks, which is
+        the opposite of what synchronous gradient exchange wants.
+      constraint_flip: >
+        Partition is the right strategy for HDFS, Cassandra or Kafka, where the
+        software already understands racks and wants replicas spread across
+        them.
+    - id: d
+      text: "No placement group — at the cost of nothing, since AWS optimises automatically"
+      correct: false
+      why: >
+        Default placement optimises for availability, not proximity. For
+        tightly coupled traffic that is measurably worse.
+      constraint_flip: >
+        No placement group is right for almost everything else. If instances do
+        not talk to each other much, a group only removes options.
+  explanation: >
+    Cluster placement groups trade availability for latency, deliberately. That
+    trade is right for a restartable training job and wrong for a customer-
+    facing tier. Add an Elastic Fabric Adapter for MPI-style traffic.
+  reference:
+    - label: "Placement groups"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/placement-groups.html"
+  variants: 2
+
+- id: comp-ami-baking-09
+  type: scenario
+  module: compute
+  domain: performant
+  concepts: [ami, user-data, instance-sizing]
+  difficulty: medium
+  stem: >
+    An Auto Scaling group takes eleven minutes to bring an instance into
+    service. The user data script installs a language runtime, pulls
+    dependencies from a public repository, then deploys the application.
+    Traffic spikes are being lost. What do you change first?
+  options:
+    - id: a
+      text: "Bake the runtime and dependencies into the AMI, leaving only the deploy in user data"
+      correct: true
+      why: >
+        The runtime and dependencies are the slow, stable layer and should not
+        be re-fetched on every scale-out. Boot drops to under a minute, and the
+        fleet stops depending on an external repository being up exactly when
+        traffic is spiking.
+    - id: b
+      text: "Raise the desired capacity so warm instances absorb the spike"
+      correct: false
+      why: >
+        It works by paying for idle capacity permanently to compensate for a
+        slow boot — treating the symptom every hour of every day.
+      constraint_flip: >
+        Warm headroom is the right answer when boot time is already minimal and
+        the spike is simply faster than any launch could be — a scheduled sale
+        or a broadcast event.
+    - id: c
+      text: "Move to a larger instance type so the installation completes faster"
+      correct: false
+      why: >
+        Most of eleven minutes is network transfer and package resolution, not
+        CPU. A larger instance barely moves it and costs more permanently.
+      constraint_flip: >
+        A larger instance genuinely helps when the slow step is CPU-bound —
+        compiling assets at boot, for instance — though that too belongs at
+        build time.
+    - id: d
+      text: "Use a warm pool of stopped instances"
+      correct: false
+      why: >
+        A warm pool is a real feature and a heavier answer than needed while
+        the boot process is doing avoidable work.
+      constraint_flip: >
+        Warm pools earn their place once the AMI is already baked and the
+        remaining startup is genuinely irreducible — long application
+        initialisation or cache priming.
+  explanation: >
+    Split boot work into the slow stable layer and the fast changing layer.
+    The stable layer belongs in the image, built once by a pipeline, tested
+    before distribution.
+  reference:
+    - label: "EC2 Image Builder"
+      url: "https://docs.aws.amazon.com/imagebuilder/latest/userguide/what-is-image-builder.html"
+  variants: 2
+
+- id: comp-imdsv2-10
+  type: mcq
+  module: compute
+  domain: secure
+  concepts: [ami, user-data]
+  difficulty: hard
+  stem: >
+    A launch template sets HttpTokens to required in its metadata options.
+    Which class of attack does this specifically close?
+  options:
+    - id: a
+      text: "Server-side request forgery being used to read the instance's role credentials"
+      correct: true
+      why: >
+        IMDSv1 answers an unauthenticated GET, so an SSRF bug in the
+        application can fetch credentials from the metadata service. IMDSv2
+        requires a session token obtained with a PUT, which request forgery
+        cannot produce.
+    - id: b
+      text: "Credentials being read from user data by a process on the instance"
+      correct: false
+      why: >
+        User data remains readable regardless of the IMDS version. That is why
+        secrets never belong there in the first place.
+      constraint_flip: >
+        This is the right concern when reviewing what a launch template
+        *contains* — and the fix is fetching secrets at boot with the instance
+        role, not a metadata setting.
+    - id: c
+      text: "Long-lived access keys being committed to a source repository"
+      correct: false
+      why: >
+        That risk is addressed by using an instance role at all, which is a
+        separate decision from the metadata version.
+      constraint_flip: >
+        Committed credentials are exactly what instance roles remove, and
+        detecting them is a job for secret scanning rather than for IMDS
+        configuration.
+    - id: d
+      text: "A container on the instance reaching the host's role"
+      correct: false
+      why: >
+        That is closed by the hop limit rather than by requiring tokens — a
+        related setting in the same block.
+      constraint_flip: >
+        HttpPutResponseHopLimit set to 1 is precisely the control for this,
+        which is why the two settings almost always appear together.
+  explanation: >
+    IMDSv2 turns an unauthenticated read into a session-based one. Combined
+    with a hop limit of 1, it closes the two most common paths to stealing an
+    instance's credentials.
+  reference:
+    - label: "Instance metadata service v2"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html"
+  variants: 2
+
+- id: comp-fargate-vs-ec2-11
+  type: tradeoff
+  module: compute
+  domain: cost
+  concepts: [fargate, compute-decision, ec2-family]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    A team runs twelve containerised microservices with modest, spiky traffic.
+    They have no platform engineers. Keeping ongoing operational effort low is
+    the priority.
+  options:
+    - id: a
+      text: "ECS on Fargate"
+      correct: true
+      why: >
+        No instances to patch, scale or bin-pack, and billing follows running
+        tasks rather than provisioned capacity — which suits spiky traffic. The
+        density penalty is irrelevant at this size.
+    - id: b
+      text: "ECS on EC2 with a Savings Plan"
+      correct: false
+      why: >
+        Cheaper per unit at high steady utilisation, and it hands a team with no
+        platform engineers a cluster of instances to patch and right-size.
+      constraint_flip: >
+        ECS on EC2 wins clearly at high steady utilisation, where dense bin
+        packing and Spot capacity pay for the operational work several times
+        over.
+    - id: c
+      text: "EKS with managed node groups"
+      correct: false
+      why: >
+        Kubernetes brings a control plane, an upgrade cadence and a large
+        concept surface — a lot of platform for twelve services and no platform
+        engineers.
+      constraint_flip: >
+        EKS becomes the right answer when the organisation already runs
+        Kubernetes elsewhere, or needs its ecosystem — operators, service mesh,
+        portable manifests.
+    - id: d
+      text: "Lambda functions behind API Gateway"
+      correct: false
+      why: >
+        Possible, and it would mean rewriting twelve containerised services to
+        a function model for reasons the requirement does not state.
+      constraint_flip: >
+        Lambda is right when the services are being written now rather than
+        migrated, and each request is short and independent.
+  explanation: >
+    Fargate is the option teams skip past. It fits an extremely common shape:
+    already containerised, not dense enough for bin packing to matter, and
+    nobody who wants to own instances.
+  reference:
+    - label: "AWS Fargate"
+      url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html"
+  variants: 2
+
+- id: comp-lambda-memory-12
+  type: scenario
+  module: compute
+  domain: cost
+  concepts: [lambda, compute-decision]
+  difficulty: hard
+  stem: >
+    A CPU-bound Lambda function is configured with 512 MB of memory and runs
+    for 8 seconds per invocation. A colleague proposes raising it to 1769 MB to
+    reduce cost. Is that plausible?
+  options:
+    - id: a
+      text: "Yes — Lambda allocates CPU proportionally to memory, so duration can fall by more than cost rises"
+      correct: true
+      why: >
+        Billing is memory multiplied by duration. At 1769 MB a function gets a
+        full vCPU, so CPU-bound work can finish in well under half the time —
+        which can make the invocation cheaper despite the larger allocation.
+    - id: b
+      text: "No — more memory always costs more, and this function is not memory-constrained"
+      correct: false
+      why: >
+        It treats memory as the only billed dimension. Duration is the other
+        one, and on Lambda the two are coupled through CPU allocation.
+      constraint_flip: >
+        This reasoning is correct for an IO-bound function waiting on a network
+        call, where extra CPU cannot shorten the wait and the larger allocation
+        is pure cost.
+    - id: c
+      text: "No — CPU allocation on Lambda is fixed regardless of memory setting"
+      correct: false
+      why: >
+        CPU is explicitly proportional to configured memory. That coupling is
+        what makes the tuning work.
+      constraint_flip: >
+        Fixed CPU per task is how Fargate behaves — you choose vCPU and memory
+        independently there, so this instinct is right for a different service.
+    - id: d
+      text: "Yes, but only because larger functions get faster cold starts"
+      correct: false
+      why: >
+        Faster initialisation is a real secondary benefit and not the mechanism
+        behind the cost change, which is execution duration.
+      constraint_flip: >
+        Cold start really is the dominant consideration when invocations are
+        rare and latency-sensitive — there the tuning target is initialisation
+        rather than steady-state duration.
+  explanation: >
+    Memory and CPU are coupled on Lambda, so the cost curve is not monotonic.
+    Measure it with Lambda Power Tuning rather than reasoning about it; the
+    optimum is frequently in the middle.
+  reference:
+    - label: "Lambda function memory"
+      url: "https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html"
+  variants: 2
+
+- id: comp-idle-fleet-13
+  type: multi
+  module: compute
+  domain: cost
+  concepts: [instance-sizing, savings-plan, spot]
+  difficulty: medium
+  stem: >
+    A fleet costs $31,000 a month at 8% average CPU. Select the TWO actions to
+    take before buying any commitment.
+  options:
+    - id: a
+      text: "Right-size the instances against p95 utilisation"
+      correct: true
+      why: >
+        At 8% average the fleet is several times larger than it needs to be.
+        Every later decision, including the commitment, operates on this
+        smaller number.
+    - id: b
+      text: "Schedule non-production environments off outside working hours"
+      correct: true
+      why: >
+        Roughly 65% off every non-production instance, achievable in an
+        afternoon, and it shrinks what you eventually commit to.
+    - id: c
+      text: "Buy a three-year Compute Savings Plan covering the current spend"
+      correct: false
+      why: >
+        This is precisely what must not happen first. Committing before
+        right-sizing locks the over-provisioning in for three years.
+      constraint_flip: >
+        Buying the plan first is the pragmatic inversion when an existing
+        commitment expires next week and there is no time to right-size — and
+        only because a Compute plan keeps applying as the fleet shrinks.
+    - id: d
+      text: "Move the fleet to a cluster placement group to improve efficiency"
+      correct: false
+      why: >
+        Placement groups affect network proximity, not cost or utilisation, and
+        a cluster group reduces availability.
+      constraint_flip: >
+        A cluster placement group is the right change when node-to-node network
+        latency is the measured bottleneck — a performance problem, not a cost
+        one.
+    - id: e
+      text: "Purchase On-Demand Capacity Reservations for the whole fleet"
+      correct: false
+      why: >
+        Capacity reservations guarantee availability and give no discount. This
+        would increase the bill.
+      constraint_flip: >
+        A capacity reservation is right when a failover event must be
+        guaranteed capacity in a specific zone — paired with a Savings Plan for
+        the discount it does not provide.
+  explanation: >
+    Turn off, right-size, modernise, re-platform, then commit. Doing the last
+    one first converts a fixable problem into a contractual one.
+  reference:
+    - label: "AWS Compute Optimizer"
+      url: "https://docs.aws.amazon.com/compute-optimizer/latest/ug/what-is-compute-optimizer.html"
+  variants: 2
+
+- id: comp-graviton-14
+  type: mcq
+  module: compute
+  domain: cost
+  concepts: [ec2-family, instance-sizing]
+  difficulty: easy
+  stem: >
+    A cost review needs one straightforward change with a good saving-to-effort
+    ratio on a fleet of containerised Python services. What do you suggest?
+  options:
+    - id: a
+      text: "Move to Graviton instance types and rebuild the images for ARM"
+      correct: true
+      why: >
+        Graviton is typically around 20% cheaper for better performance, and
+        interpreted, containerised workloads usually move with a rebuild and a
+        test cycle rather than a rewrite.
+    - id: b
+      text: "Move from gp3 to gp2 volumes"
+      correct: false
+      why: >
+        gp3 is both cheaper and more configurable than gp2. This is the wrong
+        direction.
+      constraint_flip: >
+        Moving *to* gp3 from gp2 is genuinely a good easy win, and it is the
+        same instinct pointed the right way round.
+    - id: c
+      text: "Enable detailed CloudWatch monitoring across the fleet"
+      correct: false
+      why: >
+        Detailed monitoring adds cost. It is useful for making better decisions
+        later, not a saving in itself.
+      constraint_flip: >
+        Enabling detailed monitoring is exactly right when the problem is that
+        you cannot right-size for lack of data — spend a little to save a lot.
+    - id: d
+      text: "Move to a cluster placement group"
+      correct: false
+      why: >
+        Placement groups change network proximity, not price, and a cluster
+        group reduces availability.
+      constraint_flip: >
+        A cluster placement group is right when node-to-node latency is the
+        measured bottleneck for tightly coupled compute.
+  explanation: >
+    Graviton is usually the largest easy win available on a modern fleet. The
+    caveat is compiled native dependencies, which need an ARM build — worth
+    checking before promising the number.
+  reference:
+    - label: "AWS Graviton processors"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/aws-graviton-performance-testing/what-is-aws-graviton.html"
+  variants: 2
+
+- id: comp-capacity-reservation-15
+  type: mcq
+  module: compute
+  domain: resilient
+  concepts: [reserved-instance, savings-plan, on-demand]
+  difficulty: hard
+  stem: >
+    A disaster recovery plan requires that 60 instances can be launched in a
+    specific Availability Zone within minutes of a failover, guaranteed. Which
+    mechanism provides that?
+  options:
+    - id: a
+      text: "On-Demand Capacity Reservations in that zone"
+      correct: true
+      why: >
+        A capacity reservation holds actual capacity in a specific zone,
+        available whether or not instances are running in it. It is the only
+        mechanism that guarantees availability.
+    - id: b
+      text: "A Compute Savings Plan sized to 60 instances"
+      correct: false
+      why: >
+        A Savings Plan is a billing construct. It reserves no capacity
+        whatsoever.
+      constraint_flip: >
+        The Savings Plan is exactly the right *companion* here — it supplies
+        the discount a capacity reservation lacks, and the two are designed to
+        be combined.
+    - id: c
+      text: "Regional Reserved Instances for the required instance type"
+      correct: false
+      why: >
+        Regional RIs provide a billing discount and zone flexibility, but no
+        capacity guarantee.
+      constraint_flip: >
+        A *zonal* Reserved Instance does reserve capacity in a specific zone —
+        the one RI variant that does, and the older way of achieving what
+        capacity reservations now do more flexibly.
+    - id: d
+      text: "A warm pool of stopped instances in the Auto Scaling group"
+      correct: false
+      why: >
+        Stopped instances hold no capacity. Starting them can fail with
+        InsufficientInstanceCapacity exactly when you need them.
+      constraint_flip: >
+        A warm pool is the right tool when the problem is slow *initialisation*
+        rather than uncertain capacity — long application warm-up or cache
+        priming.
+  explanation: >
+    Discounts and capacity are separate concerns in AWS, and only two things
+    reserve capacity: On-Demand Capacity Reservations and zonal Reserved
+    Instances. Pair a reservation with a Savings Plan to get both.
+  reference:
+    - label: "On-Demand Capacity Reservations"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-capacity-reservations.html"
+  variants: 2
+
+- id: comp-spot-diversify-16
+  type: scenario
+  module: compute
+  domain: resilient
+  concepts: [spot, placement-group]
+  difficulty: medium
+  stem: >
+    A Spot fleet requesting only c6i.4xlarge in a single Availability Zone
+    loses all 30 instances at once during a reclamation event. What change most
+    reduces the chance of a repeat?
+  options:
+    - id: a
+      text: "Request several instance types across several Availability Zones"
+      correct: true
+      why: >
+        Spot capacity is reclaimed per pool, where a pool is an instance type
+        in a zone. Asking for one type in one zone means the fleet is a single
+        pool, so one event takes all of it.
+    - id: b
+      text: "Switch the fleet to On-Demand"
+      correct: false
+      why: >
+        It removes the interruption and the saving. The workload chose Spot for
+        a reason; the fault is the concentration, not the purchase option.
+      constraint_flip: >
+        Moving a base portion to On-Demand is genuinely right when the workload
+        needs guaranteed minimum throughput — a mixed-instances policy with an
+        On-Demand base under a Spot remainder.
+    - id: c
+      text: "Add the instances to a cluster placement group"
+      correct: false
+      why: >
+        A cluster group concentrates instances further, which is the opposite
+        of what diversification needs.
+      constraint_flip: >
+        A cluster placement group is right when node-to-node latency matters
+        more than reclamation risk — a tightly coupled job that checkpoints.
+    - id: d
+      text: "Increase the maximum Spot price you are willing to pay"
+      correct: false
+      why: >
+        Spot pricing has not been bid-based for years. Reclamation is driven by
+        On-Demand capacity demand, not by your price.
+      constraint_flip: >
+        A maximum price is still worth setting when you want to *avoid* paying
+        near On-Demand rates during a shortage — a cost guard rather than an
+        availability one.
+  explanation: >
+    A Spot pool is one instance type in one Availability Zone. Diversity across
+    pools is the single most effective reliability control for Spot, and it
+    costs nothing.
+  reference:
+    - label: "Spot best practices"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-best-practices.html"
+  variants: 2
+
+- id: comp-userdata-once-17
+  type: mcq
+  module: compute
+  domain: performant
+  concepts: [user-data, ami]
+  difficulty: medium
+  stem: >
+    A user data script mounts an EFS filesystem. It works at launch, but after
+    an instance is stopped and started the mount is missing. Why?
+  options:
+    - id: a
+      text: "User data runs only on the first boot, not on every start"
+      correct: true
+      why: >
+        Cloud-init executes user data once, at first boot. Anything needed on
+        every boot has to be installed as a service rather than performed by
+        the script.
+    - id: b
+      text: "Stopping an instance releases its elastic network interface, so EFS becomes unreachable"
+      correct: false
+      why: >
+        The primary network interface and its private address survive a stop
+        and start. Reachability is not the issue.
+      constraint_flip: >
+        A stop and start *does* release a public IPv4 address that was
+        auto-assigned — a genuinely surprising behaviour, and the reason
+        Elastic IPs exist.
+    - id: c
+      text: "EFS mount targets expire and must be recreated"
+      correct: false
+      why: >
+        Mount targets are persistent resources. Nothing about them expires.
+      constraint_flip: >
+        Mount targets are worth checking when the failure is in *one*
+        Availability Zone — a subnet with no mount target genuinely cannot
+        reach the filesystem.
+    - id: d
+      text: "The instance received a new instance ID, so its IAM role no longer applies"
+      correct: false
+      why: >
+        A stopped and started instance keeps its ID and its instance profile.
+      constraint_flip: >
+        A new instance ID is what you get from *terminate and replace* — which
+        is worth distinguishing, because that path does reset instance store
+        volumes and any local state.
+  explanation: >
+    User data runs once, as root, on first boot. If something must happen every
+    boot, have the user data install a systemd unit rather than doing the work
+    itself — or put an entry in /etc/fstab.
+  reference:
+    - label: "Run commands at launch"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html"
+  variants: 2
+
+- id: comp-spread-limit-18
+  type: fill
+  module: compute
+  domain: resilient
+  concepts: [placement-group]
+  difficulty: medium
+  stem: >
+    How many instances can a spread placement group hold per Availability Zone?
+  unit: instances per AZ
+  constraint_flip: >
+    The limit is per zone, so a spread group across three zones holds
+    twenty-one. If the requirement is more than that on distinct hardware, the
+    answer stops being a spread group and becomes a partition placement group,
+    where each partition sits on separate racks and can hold many instances.
+  answer:
+    accept: ["7", "seven"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "21"
+        why: >
+          Twenty-one is the total across three zones. The per-zone limit is
+          seven.
+        constraint_flip: >
+          Twenty-one is the right number when the question is about the whole
+          group in a three-zone Region rather than about one zone.
+      - value: "5"
+        why: >
+          Five is not a placement group limit. It is the default security
+          groups per network interface.
+  explanation: >
+    Seven per Availability Zone. The limit is deliberately small because the
+    guarantee — every instance on distinct hardware — gets expensive to honour,
+    which is why spread groups suit a handful of critical servers rather than a
+    fleet.
+  reference:
+    - label: "Placement group limitations"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/placement-groups.html"
+  variants: 2

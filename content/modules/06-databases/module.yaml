@@ -1,0 +1,31 @@
+slug: databases
+number: 6
+title: "Database Services"
+frame: >
+  The checkout database is at 90% CPU every evening. One engineer wants a read
+  replica, one wants Multi-AZ, one wants to move to DynamoDB, and the DBA wants
+  a bigger instance. Only one of those addresses the actual symptom, and two of
+  them solve a problem nobody has.
+estimatedMinutes: 85
+objectives:
+  - Choose between relational, key-value and warehouse from the query pattern
+  - Explain precisely what Multi-AZ buys and what a read replica buys
+  - Design a DynamoDB partition key that will not throttle at scale
+  - Choose between provisioned and on-demand capacity from the traffic shape
+  - Decide when a cache belongs in front of a database, and what it costs you
+domains: [resilient, performant, cost]
+concepts:
+  - database-decision
+  - rds
+  - multi-az
+  - read-replica
+  - aurora
+  - dynamodb
+  - partition-key
+  - capacity-mode
+  - gsi
+  - lsi
+  - redshift
+  - elasticache
+  - dms
+prerequisites: [fundamentals, networking-1]

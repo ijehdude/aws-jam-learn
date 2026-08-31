@@ -1,0 +1,16 @@
+module: networking-2
+title: "Networking, Part 2 — checkpoint"
+passScore: 70
+items:
+  - net2-transitive-01
+  - net2-tgw-scale-02
+  - net2-endpoint-cost-03
+  - net2-privatelink-04
+  - net2-dx-encryption-05
+  - net2-geolocation-07
+  - net2-hybrid-dns-08
+  - net2-segmentation-09
+  - net2-private-dns-11
+  - net2-tgw-tables-12
+  - net2-endpoint-type-16
+  - net2-overlap-18

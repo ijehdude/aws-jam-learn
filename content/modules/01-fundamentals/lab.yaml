@@ -1,0 +1,258 @@
+module: fundamentals
+title: "Launch an instance the repeatable way"
+intro: >
+  A simulated walk from "I need a server" to "anyone can rebuild this server".
+  You will choose a Region under real constraints, read the credentials an
+  instance actually gets, and finish holding a template instead of a memory.
+  Nothing here touches an AWS account.
+estimatedMinutes: 20
+
+steps:
+  - id: brief
+    kind: instruction
+    title: The brief
+    body: >
+      A German healthcare customer needs a small internal API. Patient data
+      must not leave Germany. The team is three people with no operations
+      staff. It must survive a data centre failure, and it must be rebuildable
+      by someone who was not there when it was built.
+    expected: >
+      Four constraints, four decisions: residency picks the Region, the team
+      size picks the managed services, "survive a data centre failure" picks
+      the zone count, and "rebuildable" picks infrastructure as code.
+
+  - id: pick-region
+    kind: choice
+    title: Choose the Region
+    body: >
+      Frankfurt (eu-central-1) has every service you need. Ireland (eu-west-1)
+      is 11% cheaper and also has every service you need. Finance has asked the
+      team to reduce infrastructure spend this quarter.
+    options:
+      - id: a
+        text: "eu-central-1 (Frankfurt)"
+        correct: true
+        correction: >
+          Right. Data residency is a hard constraint and price is a preference.
+          A Region you are not permitted to use is not a cheaper option — it is
+          not an option. The cost conversation still has to happen; it happens
+          inside Frankfurt.
+      - id: b
+        text: "eu-west-1 (Ireland), with the database encrypted using a key held in Frankfurt"
+        correct: false
+        correction: >
+          Encryption decides who can read the data, not where it physically
+          sits. Key residency answers a sovereignty-of-access requirement; this
+          requirement is about location.
+      - id: c
+        text: "eu-west-1 (Ireland), replicating a copy back to Frankfurt for the auditor"
+        correct: false
+        correction: >
+          The patient data would already be in Ireland. A second copy in
+          Germany does not undo the first one — it doubles the problem and the
+          bill.
+      - id: d
+        text: "Whichever Region the team's laptops are closest to"
+        correct: false
+        correction: >
+          Developer latency is the least important input to a Region decision.
+          Optimise for users and for the law; developers can wait 30ms.
+
+  - id: pick-az-count
+    kind: choice
+    title: How many Availability Zones?
+    body: >
+      The requirement is to survive a data centre failure. The team is three
+      people. What do you deploy across?
+    options:
+      - id: a
+        text: "Two Availability Zones"
+        correct: true
+        correction: >
+          Two is the minimum arrangement where losing one leaves something
+          running, and it is what the load balancer will insist on anyway.
+          Three is defensible, and for a three-person internal API the third
+          zone buys little beyond a larger bill.
+      - id: b
+        text: "One Availability Zone, with hourly snapshots"
+        correct: false
+        correction: >
+          Snapshots are a recovery mechanism, not an availability one. When the
+          zone fails you are down until someone restores — which is the outcome
+          the requirement rules out.
+      - id: c
+        text: "Three Availability Zones, because that is best practice"
+        correct: false
+        correction: >
+          Three is genuinely required for quorum systems — etcd, ZooKeeper, a
+          Kafka controller quorum. This is an internal API in front of a managed
+          database, so the third zone is cost without a matching requirement.
+      - id: d
+        text: "Two Regions, so a Region failure is also covered"
+        correct: false
+        correction: >
+          Nothing in the brief mentions surviving a Region failure, and a
+          three-person team with no operations staff will not keep two
+          environments consistent. That is reliability bought with operational
+          excellence nobody has.
+
+  - id: inspect-credentials
+    kind: inspect
+    title: Read what the instance actually got
+    body: >
+      The application on the instance needs to read from S3. Here is what the
+      SDK resolved at startup. Read it before answering.
+    artifact:
+      lang: json
+      content: |
+        {
+          "Code": "Success",
+          "LastUpdated": "2026-03-14T09:12:33Z",
+          "Type": "AWS-HMAC",
+          "AccessKeyId": "ASIA...REDACTED",
+          "SecretAccessKey": "...REDACTED",
+          "Token": "IQoJb3JpZ2luX2VjE...REDACTED",
+          "Expiration": "2026-03-14T15:41:07Z"
+        }
+    question: >
+      What does the presence of a Token and an Expiration tell you about how
+      this application is authenticating?
+    options:
+      - id: a
+        text: "It is using temporary credentials from an IAM role attached to the instance"
+        correct: true
+        correction: >
+          Correct. The session token and the six-hour expiry are the signature
+          of STS-issued temporary credentials, and the ASIA prefix on the access
+          key id confirms it. Nothing was written to disk, nothing can be
+          committed to a repository, and the credentials rotate on their own.
+      - id: b
+        text: "It is using an access key pair stored in the instance's environment"
+        correct: false
+        correction: >
+          A long-lived access key has no token and no expiry, and its id starts
+          with AKIA rather than ASIA. Those two fields are exactly what
+          distinguishes the two cases.
+      - id: c
+        text: "It is using credentials passed in user data at launch"
+        correct: false
+        correction: >
+          User data is visible to anything on the instance and is not a
+          credential mechanism. It would also produce static credentials, not
+          an expiring session.
+      - id: d
+        text: "The credentials have expired and the call will fail"
+        correct: false
+        correction: >
+          The expiry is in the future, and the SDK refreshes automatically well
+          before it arrives. An expiry is a feature here, not a fault.
+
+  - id: shared-responsibility
+    kind: choice
+    title: Who patches what?
+    body: >
+      The design uses EC2 for the API and RDS for the database. The auditor
+      asks who is responsible for applying operating system security patches
+      to each.
+    options:
+      - id: a
+        text: "The customer for the EC2 instance; AWS for the RDS instance"
+        correct: true
+        correction: >
+          Right, and the test that gets you there quickly is: can you get a
+          shell on it? On EC2 you can, so patching is yours — use Systems
+          Manager Patch Manager rather than doing it by hand. On RDS you cannot,
+          so it is AWS's; you choose the maintenance window.
+      - id: b
+        text: "AWS for both — patching is part of security of the cloud"
+        correct: false
+        correction: >
+          Security *of* the cloud stops at the hypervisor. The guest operating
+          system on an instance you launched is squarely security *in* the
+          cloud.
+      - id: c
+        text: "The customer for both — you own everything you deploy"
+        correct: false
+        correction: >
+          There is no host to patch on RDS. AWS applies engine and OS updates
+          during the window you choose, which is most of what the managed
+          service is buying you.
+      - id: d
+        text: "Shared for both — AWS supplies patches and the customer applies them"
+        correct: false
+        correction: >
+          That describes EC2 reasonably and RDS not at all. "Shared" is the
+          honest answer for the maintenance *window* on RDS, not for the
+          patching itself.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you decided
+    body: >
+      Frankfurt because the law said so. Two zones because the requirement said
+      survive a data centre failure. A role instead of an access key because
+      the instance can have one. RDS instead of a database on EC2 because three
+      people should not be patching a database engine. And all of it in a
+      template, so the fourth person can rebuild it. Below is that template.
+    snippet:
+      lang: yaml
+      filename: internal-api.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: Internal API — two AZs, instance role, no long-lived keys.
+
+        Parameters:
+          Environment:
+            Type: String
+            AllowedValues: [dev, staging, prod]
+          DataBucket:
+            Type: String
+
+        Resources:
+          # The instance gets a role, never an access key. Temporary
+          # credentials, rotated by AWS, invisible to source control.
+          AppRole:
+            Type: AWS::IAM::Role
+            Properties:
+              AssumeRolePolicyDocument:
+                Version: '2012-10-17'
+                Statement:
+                  - Effect: Allow
+                    Principal: { Service: ec2.amazonaws.com }
+                    Action: sts:AssumeRole
+              # Session Manager instead of SSH: no bastion, no key pairs,
+              # no inbound rule, and every session is logged.
+              ManagedPolicyArns:
+                - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+              Policies:
+                - PolicyName: read-data-bucket
+                  PolicyDocument:
+                    Version: '2012-10-17'
+                    Statement:
+                      - Effect: Allow
+                        Action: ['s3:GetObject']
+                        Resource: !Sub 'arn:aws:s3:::${DataBucket}/*'
+
+          AppInstanceProfile:
+            Type: AWS::IAM::InstanceProfile
+            Properties: { Roles: [!Ref AppRole] }
+
+          # Two zones, chosen by index so the template is Region-portable.
+          AppGroup:
+            Type: AWS::AutoScaling::AutoScalingGroup
+            Properties:
+              MinSize: 2
+              MaxSize: 6
+              VPCZoneIdentifier: [!Ref AppSubnetA, !Ref AppSubnetB]
+              HealthCheckType: ELB
+              HealthCheckGracePeriod: 120
+
+          Database:
+            Type: AWS::RDS::DBInstance
+            Properties:
+              Engine: postgres
+              MultiAZ: true          # the standby is the availability answer
+              StorageEncrypted: true # the customer's decision, in every service
+              BackupRetentionPeriod: 14
+              PreferredMaintenanceWindow: 'sun:02:00-sun:03:00'
+              DeletionProtection: true

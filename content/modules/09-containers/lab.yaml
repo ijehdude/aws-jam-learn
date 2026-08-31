@@ -1,0 +1,278 @@
+module: containers
+title: "Choose a container platform"
+intro: >
+  Four decisions and two artifacts. You will pick a platform from the
+  constraint that actually decides it, read a task definition for the things
+  that fail at runtime rather than at deploy time, and diagnose a distributed
+  system where every dashboard is green.
+estimatedMinutes: 20
+
+steps:
+  - id: brief
+    kind: instruction
+    title: The situation
+    body: >
+      Eight containerised services, a team of four, no platform engineers, and
+      traffic that is modest and spiky. A page load currently takes four
+      seconds and every service reports p99 under 200 milliseconds. Deployments
+      occasionally leave the service with less capacity than it started with.
+    expected: >
+      Three separate problems: a platform choice, a deployment safety gap, and
+      a latency question that per-service metrics cannot answer.
+
+  - id: platform
+    kind: choice
+    title: Pick the platform
+    body: >
+      Eight services, four people, no platform engineers, modest and spiky
+      traffic. Which orchestration platform?
+    options:
+      - id: a
+        text: "ECS on Fargate"
+        correct: true
+        correction: >
+          Right. No instances to patch, scale or bin-pack, and billing follows
+          running tasks rather than provisioned capacity — which is what spiky
+          traffic wants. The density penalty that makes ECS on EC2 cheaper only
+          matters at high steady utilisation, which this is not.
+      - id: b
+        text: "EKS with managed node groups"
+        correct: false
+        correction: >
+          A control plane charge, an upgrade cadence and a large concept surface
+          handed to four people. EKS is right when the organisation already runs
+          Kubernetes or needs its ecosystem — neither is stated here.
+      - id: c
+        text: "ECS on EC2 with a Savings Plan"
+        correct: false
+        correction: >
+          Cheaper per unit at high steady utilisation, which "modest and spiky"
+          explicitly is not — you would be committing to capacity that sits
+          idle, and adding a cluster of instances to own.
+      - id: d
+        text: "Lambda behind API Gateway"
+        correct: false
+        correction: >
+          That means rewriting eight containerised services to a function model
+          for reasons the requirement does not state. Lambda is the right answer
+          when the code is being written now, not migrated.
+
+  - id: task-def
+    kind: inspect
+    title: Read the task definition
+    body: >
+      This definition deploys successfully and fails at runtime. Find both
+      problems before answering.
+    artifact:
+      lang: json
+      content: |
+        {
+          "family": "checkout",
+          "networkMode": "awsvpc",
+          "requiresCompatibilities": ["FARGATE"],
+          "cpu": "1024",
+          "memory": "2048",
+          "executionRoleArn": "arn:aws:iam::111111111111:role/ecsTaskExecution",
+          "taskRoleArn": "arn:aws:iam::111111111111:role/checkoutTask",
+          "containerDefinitions": [
+            {
+              "name": "app",
+              "image": "111111111111.dkr.ecr.eu-west-1.amazonaws.com/checkout:latest",
+              "essential": true,
+              "environment": [
+                { "name": "DB_PASSWORD", "value": "hunter2-prod-actual" }
+              ],
+              "healthCheck": {
+                "command": ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"],
+                "interval": 10, "timeout": 5, "retries": 3, "startPeriod": 5
+              }
+            },
+            {
+              "name": "log-shipper",
+              "image": "public.ecr.aws/example/fluentbit:latest",
+              "essential": true
+            }
+          ]
+        }
+    question: >
+      Which problem will cause tasks to restart in a loop that looks like a
+      crash?
+    options:
+      - id: a
+        text: "startPeriod of 5 seconds is shorter than the application's start-up, so ECS kills it mid-boot"
+        correct: true
+        correction: >
+          Right — that is the one causing the restart loop. ECS ignores health
+          check failures during startPeriod; five seconds is almost certainly
+          shorter than the app takes to listen, so it is killed before it ever
+          becomes healthy. The other faults are real and quieter: the password
+          in environment is stored in plain text in the definition and should be
+          in secrets, the :latest tag makes rollback meaningless, and the log
+          shipper marked essential will take checkout down when it dies.
+      - id: b
+        text: "The database password in environment causes the container to fail validation"
+        correct: false
+        correction: >
+          It is a genuine and serious finding — plain text in the task
+          definition, visible to anyone who can describe it — and it does not
+          cause a restart. It should be in the secrets field.
+      - id: c
+        text: "The :latest tag prevents the task from starting"
+        correct: false
+        correction: >
+          The tag resolves fine. Its cost appears later, when a rollback
+          redeploys the same broken image because the tag still points at it.
+      - id: d
+        text: "Marking the log shipper essential prevents the task from starting"
+        correct: false
+        correction: >
+          It starts fine. The cost arrives when the log shipper crashes and
+          takes the whole task — including checkout — with it. A logging sidecar
+          should be non-essential.
+
+  - id: latency
+    kind: choice
+    title: Four seconds, every dashboard green
+    body: >
+      A page takes four seconds. All twelve services report p99 under 200
+      milliseconds. What is the most likely explanation, and what tool answers
+      it?
+    options:
+      - id: a
+        text: "Many sequential calls, each fast, summing to four seconds — a distributed trace shows it"
+        correct: true
+        correction: >
+          Exactly. Twenty sequential calls at 180 milliseconds is 3.6 seconds
+          with every service comfortably inside its p99 and nobody at fault.
+          This is the specific limitation of per-service dashboards: they cannot
+          follow one request. The first trace usually reveals an N+1 — one call
+          to get a list, then one per item.
+      - id: b
+        text: "The services are under-reporting their latency"
+        correct: false
+        correction: >
+          Metrics are usually accurate about what they measure. The gap is in
+          what they do not measure — the shape of a single request across
+          services.
+      - id: c
+        text: "The load balancer is adding latency and should be replaced"
+        correct: false
+        correction: >
+          A load balancer adds single-digit milliseconds. It cannot account for
+          four seconds.
+      - id: d
+        text: "The services need more CPU"
+        correct: false
+        correction: >
+          They are each responding in under 200 ms at p99. Nothing in the
+          evidence suggests they are resource-starved.
+
+  - id: deployment
+    kind: choice
+    title: Deployments that lose capacity
+    body: >
+      A bad deployment last week left the service running fewer tasks than it
+      started with, for twenty minutes. Which two settings prevent that?
+    options:
+      - id: a
+        text: "minimumHealthyPercent 100, and a deployment circuit breaker with rollback"
+        correct: true
+        correction: >
+          Right. minimumHealthyPercent 100 means capacity never drops below the
+          running count during a deploy — new tasks come up before old ones go
+          down. The circuit breaker means a failing deployment reverts itself
+          rather than retrying indefinitely while the healthy old tasks drain
+          away. Together they turn a bad deploy from an incident into a
+          non-event.
+      - id: b
+        text: "Increasing the desired task count before deploying"
+        correct: false
+        correction: >
+          More tasks of a broken revision is more broken capacity. It masks the
+          symptom on a good day and does nothing on a bad one.
+      - id: c
+        text: "Switching to blue/green deployments"
+        correct: false
+        correction: >
+          Blue/green genuinely gives faster rollback and it is a larger change
+          — a second target group and a deployment controller — for a problem
+          two service settings already solve.
+      - id: d
+        text: "Disabling the health check so tasks are not marked unhealthy"
+        correct: false
+        correction: >
+          Then ECS cannot tell a broken task from a working one, and a bad
+          deploy would look entirely successful. This makes the problem
+          invisible rather than absent.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you decided
+    body: >
+      Fargate because the constraint was the team, not the workload. secrets
+      instead of environment, an immutable tag instead of latest, a
+      non-essential sidecar, and a start period that matches reality. Two
+      settings that make deployments safe. Below is the corrected definition.
+    snippet:
+      lang: json
+      filename: checkout-task.json
+      content: |
+        {
+          "family": "checkout",
+          "networkMode": "awsvpc",
+          "requiresCompatibilities": ["FARGATE"],
+          "cpu": "1024",
+          "memory": "2048",
+
+          "executionRoleArn": "arn:aws:iam::111111111111:role/ecsTaskExecution",
+          "taskRoleArn": "arn:aws:iam::111111111111:role/checkoutTask",
+
+          "containerDefinitions": [
+            {
+              "name": "app",
+              "comment_image": "Digest, not :latest — a revision now identifies code.",
+              "image": "111111111111.dkr.ecr.eu-west-1.amazonaws.com/checkout@sha256:9f2c4a...",
+              "essential": true,
+              "portMappings": [{ "containerPort": 8080 }],
+
+              "comment_secrets": "Resolved at start-up. Never in the definition.",
+              "secrets": [
+                {
+                  "name": "DB_PASSWORD",
+                  "valueFrom": "arn:aws:secretsmanager:eu-west-1:111111111111:secret:prod/db"
+                }
+              ],
+
+              "environment": [
+                { "name": "ENVIRONMENT", "value": "production" }
+              ],
+
+              "healthCheck": {
+                "command": ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"],
+                "interval": 10,
+                "timeout": 5,
+                "retries": 3,
+                "comment_startPeriod": "Comfortably longer than the slowest real start.",
+                "startPeriod": 90
+              },
+
+              "logConfiguration": {
+                "logDriver": "awslogs",
+                "options": {
+                  "awslogs-group": "/ecs/checkout",
+                  "awslogs-region": "eu-west-1",
+                  "awslogs-stream-prefix": "app"
+                }
+              }
+            },
+            {
+              "name": "xray-daemon",
+              "image": "public.ecr.aws/xray/aws-xray-daemon:latest",
+              "comment_essential": "A tracing sidecar must never take checkout down.",
+              "essential": false,
+              "cpu": 32,
+              "memoryReservation": 256,
+              "portMappings": [{ "containerPort": 2000, "protocol": "udp" }]
+            }
+          ]
+        }

@@ -1,0 +1,105 @@
+---
+slug: edge-in-practice
+title: Edge in practice
+summary: Assembling the module into the three problems from the frame, and the order to attack them in.
+estimatedMinutes: 11
+concepts: [cloudfront, waf, oac, cache-key, global-accelerator]
+---
+
+The frame had three problems: £14,000 a month in S3 transfer, slow Australian users, and a credential stuffing attack. All three are answered at the edge, and the order matters.
+
+## The transfer bill
+
+Serving assets directly from S3 to the internet is the expensive path. Transfer out of S3 is billed at the S3 rate; transfer from S3 *to CloudFront* is free, and transfer out of CloudFront is cheaper per gigabyte.
+
+Putting CloudFront in front reduces the bill before a single cache hit, and every hit removes an origin request as well.
+
+Two things to do at the same time:
+
+- **Origin Access Control**, so the bucket becomes private and nobody can bypass the CDN — which would restore the original bill and lose the WAF.
+- **Content-hashed filenames** with a long TTL, so invalidation is never needed.
+
+## The Australian users
+
+The application responds quickly; the distance is the problem. That is the edge's job — TLS terminating a few milliseconds away and the remaining journey on the AWS backbone.
+
+Before considering a second Region, check the cache key. A low hit rate on a distant CDN gives you the backbone benefit and none of the caching benefit, and the fix is usually one forwarded cookie.
+
+<Callout type="gotcha">
+The order matters here too. A team that adds a second Region for Australian latency, then later fixes the cache key, has bought a permanent operational cost for something a configuration change would have solved.
+</Callout>
+
+## The credential stuffing attack
+
+A WAF rate-based rule scoped to the login path. Not an IP set — the addresses rotate and you will never catch up. Not geo-blocking — it blocks real users and a VPN defeats it.
+
+Scope matters: rate-limiting the whole site punishes normal browsing. Rate-limiting `/login` targets the behaviour being abused.
+
+<Snippet
+  lang="json"
+  filename="rate-rule.json"
+  code={`{
+  "Name": "LoginRateLimit",
+  "Priority": 1,
+  "Statement": {
+    "RateBasedStatement": {
+      "Limit": 100,
+      "AggregateKeyType": "IP",
+      "ScopeDownStatement": {
+        "ByteMatchStatement": {
+          "SearchString": "/login",
+          "FieldToMatch": { "UriPath": {} },
+          "TextTransformations": [{ "Priority": 0, "Type": "LOWERCASE" }],
+          "PositionalConstraint": "STARTS_WITH"
+        }
+      }
+    }
+  },
+  "Action": {
+    "Captcha": {}
+  },
+  "VisibilityConfig": {
+    "SampledRequestsEnabled": true,
+    "CloudWatchMetricsEnabled": true,
+    "MetricName": "LoginRateLimit"
+  }
+}`}
+/>
+
+The action is `Captcha` rather than `Block`. A shared corporate NAT can put an entire office over a per-IP limit; a challenge lets real users through while stopping automation.
+
+## The review checklist
+
+<Compare
+  columns={['Question', 'A bad answer looks like', 'What to do']}
+  rows={[
+    { label: 'Can the origin be reached directly?', values: ['A public bucket or an internet-facing ALB with no header check', 'OAC, or a shared secret header plus the CloudFront prefix list'] },
+    { label: 'What is the cache hit rate?', values: ['Under 80% on static content', 'Read the cache key policy first'] },
+    { label: 'Is WAF where requests arrive?', values: ['Attached to the ALB behind a bypassable CDN', 'Attach at CloudFront'] },
+    { label: 'Are managed rules blocking or counting?', values: ['Blocking from day one', 'Count for a week, read the samples, then block'] },
+    { label: 'Is anything invalidating on every deploy?', values: ['A wildcard invalidation in the pipeline', 'Content-hashed filenames and a long TTL'] },
+  ]}
+  chooseWhen={[
+    'Reviewing any internet-facing architecture. These five catch most of it.',
+    'The first question is the one that makes the other four meaningful.',
+  ]}
+/>
+
+<Callout type="security">
+The first row is the one that invalidates everything else. A WAF, a rate limit and access logs attached to a distribution that anyone can go around are documentation rather than controls.
+</Callout>
+
+<Decision
+  question="A team fronts their public S3 bucket with CloudFront and attaches a WAF. The bucket remains public because 'CloudFront needs to read it'. What is the finding?"
+  options={[
+    { id: 'a', text: 'The WAF, rate limits and logging are all bypassable via the bucket URL — use Origin Access Control' },
+    { id: 'b', text: 'None — CloudFront does require the bucket to be readable' },
+    { id: 'c', text: 'The bucket should use a bucket policy allowing the CloudFront service principal' },
+  ]}
+  answer="a"
+  reveal="(b) states the belief that produced the configuration and is untrue — OAC exists precisely so CloudFront can read a private bucket. (c) is half the answer and dangerously incomplete: a policy allowing the CloudFront service principal without an AWS:SourceArn condition lets *anyone's* distribution read your bucket. The full fix is OAC with the SourceArn condition and Block Public Access left on, at which point the WAF is on the only path in."
+/>
+
+## The decision this enables
+
+You attack an edge problem in the right order — make the origin unreachable, fix the cache key, then add controls — because controls on a bypassable path are not controls.

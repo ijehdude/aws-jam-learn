@@ -1,0 +1,105 @@
+---
+slug: idempotency-and-ordering
+title: Idempotency and ordering
+summary: At-least-once delivery makes duplicate handling mandatory, and ordering is bought with throughput.
+estimatedMinutes: 12
+concepts: [idempotency, sqs, sqs-fifo, kinesis]
+---
+
+Two properties of distributed messaging that people treat as edge cases and are in fact the normal case.
+
+## At-least-once means duplicates
+
+An SQS standard queue guarantees a message is delivered **at least once**. Not exactly once. Duplicates happen because of network partitions, visibility timeouts expiring mid-processing, and the consumer crashing after doing the work but before deleting the message.
+
+None of those is a bug. Designing as if they will not happen is.
+
+<Callout type="gotcha">
+"We have never seen a duplicate" usually means the system has not been under load, or the duplicates are silently corrupting data nobody has reconciled. Charging a card twice is the version that gets noticed.
+</Callout>
+
+## Making an operation idempotent
+
+Three techniques, in ascending order of effort:
+
+<Compare
+  columns={['Naturally idempotent', 'Conditional write', 'Idempotency key']}
+  rows={[
+    { label: 'How', values: ['The operation has no cumulative effect', 'The write only applies if a condition holds', 'Record the request id; skip if seen'] },
+    { label: 'Example', values: ['SET status = shipped', 'UpdateItem with attribute_not_exists', 'DynamoDB table of processed message ids'] },
+    { label: 'Effort', values: ['None — design it this way', 'Small', 'Moderate — needs storage and a TTL'] },
+    { label: 'Handles', values: ['Repeats of the same operation', 'Repeats and races', 'Anything, including side effects elsewhere'] },
+  ]}
+  chooseWhen={[
+    'You are designing the operation and can make it a set rather than an increment.',
+    'A single item in a database, where a condition expression can express "only if not already done".',
+    'The side effect leaves the database — charging a card, sending an email, calling a partner.',
+  ]}
+/>
+
+<Snippet
+  lang="text"
+  filename="idempotency-key.txt"
+  code={`On receiving a message:
+
+  1. key = message.idempotencyKey        (the producer supplies it)
+  2. PutItem into a "processed" table with
+       ConditionExpression: attribute_not_exists(key)
+       TTL: now + 24h
+  3. If the condition fails → already processed → delete the message, return
+  4. Otherwise do the work
+  5. Delete the message
+
+Step 2 happens BEFORE the work, so two concurrent deliveries race on the
+conditional write and exactly one proceeds.
+
+The TTL matters: without it the table grows forever, and 24 hours is far
+longer than any retry window.`}
+/>
+
+## Ordering costs throughput
+
+Standard SQS makes no ordering guarantee. Neither does standard SNS. If order matters, you have two options and both cost something.
+
+<Compare
+  columns={['SQS FIFO', 'Kinesis']}
+  rows={[
+    { label: 'Ordering scope', values: ['Within a message group id', 'Within a shard, chosen by partition key'] },
+    { label: 'Throughput', values: ['3,000/s with batching, per queue', 'Per shard, scale by adding shards'] },
+    { label: 'Duplicates', values: ['Exactly-once within a 5-minute window', 'At-least-once'] },
+    { label: 'Consumers', values: ['Compete, one per group at a time', 'Each reads independently'] },
+    { label: 'Replay', values: ['No', 'Yes'] },
+    { label: 'Cost', values: ['Higher than standard SQS', 'Per shard-hour, regardless of traffic'] },
+  ]}
+  chooseWhen={[
+    'Order matters per entity and you want a queue’s buffering and competing consumers.',
+    'Order matters and several consumers need the same data, or history must be replayable.',
+  ]}
+/>
+
+<Callout type="exam">
+The deciding detail for FIFO is the **message group id**. Ordering is guaranteed within a group, and different groups are processed in parallel. Using one group id for everything gives you strict global ordering and a throughput of one message at a time — which is nearly always a mistake. Use the entity id: the customer, the order, the account.
+</Callout>
+
+## Partition keys, same idea
+
+Kinesis works the same way with a different word. The partition key decides the shard; order is guaranteed within a shard. A low-cardinality partition key concentrates traffic on one shard and throttles — exactly the DynamoDB hot partition problem from module 6, in a different service.
+
+<Callout type="cost">
+Kinesis provisioned mode bills per shard-hour whether or not data flows. A stream provisioned for peak and idle overnight is paying for the peak all night. On-demand mode removes the shard decision and costs more per gigabyte — the same trade as DynamoDB capacity modes.
+</Callout>
+
+<Decision
+  question="A payment service must process each customer's transactions in order, and handles 500 customers at roughly 10 transactions per second in total. Which design?"
+  options={[
+    { id: 'a', text: 'SQS FIFO with the customer id as the message group id' },
+    { id: 'b', text: 'SQS FIFO with a single fixed message group id' },
+    { id: 'c', text: 'A standard SQS queue with a sequence number the consumer sorts on' },
+  ]}
+  answer="a"
+  reveal="(b) is the version that technically satisfies 'in order' and gives you strict global ordering at one message at a time — 500 customers queued behind each other for no reason the requirement asked for. (c) cannot work: a consumer cannot sort messages it has not received yet, and reordering requires buffering with no bound on how long. (a) is the design: order is guaranteed within a message group, different groups process in parallel, and 500 customers at 10 transactions per second is comfortably inside FIFO throughput."
+/>
+
+## The decision this enables
+
+You treat duplicates as certain and ordering as expensive — which means you make the operation idempotent by default, and you buy ordering only for the entity that actually needs it.

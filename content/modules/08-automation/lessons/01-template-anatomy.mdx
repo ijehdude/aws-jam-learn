@@ -1,0 +1,103 @@
+---
+slug: template-anatomy
+title: Template anatomy
+summary: The seven sections of a CloudFormation template, which ones earn their keep, and what belongs outside the template entirely.
+estimatedMinutes: 12
+concepts: [cloudformation, template-anatomy, iac]
+---
+
+A CloudFormation template describes what should exist. CloudFormation works out what to create, change or delete to make reality match. That inversion — declaring the destination rather than the route — is the whole idea.
+
+## The sections
+
+Only `Resources` is required. The others earn their place or clutter the file.
+
+<Compare
+  columns={['Section', 'What it is for', 'When it becomes a smell']}
+  rows={[
+    { label: 'Parameters', values: ['Values that differ per environment', 'More than about eight — the template is doing two jobs'] },
+    { label: 'Mappings', values: ['Static lookup tables, e.g. AMI per Region', 'Anything that changes; use Parameter Store instead'] },
+    { label: 'Conditions', values: ['Resources that exist only in some environments', 'Nested conditions — nobody can predict the output'] },
+    { label: 'Resources', values: ['The actual infrastructure', 'Several hundred; split it'] },
+    { label: 'Outputs', values: ['Values other stacks or humans need', 'Exporting something that then cannot be changed'] },
+    { label: 'Transform', values: ['Macros and SAM', '—'] },
+    { label: 'Metadata', values: ['Console grouping, cfn-init config', '—'] },
+  ]}
+  chooseWhen={[
+    'The value differs between environments and is not a secret.',
+    'The lookup is genuinely static — a Region-to-AMI table you regenerate deliberately.',
+  ]}
+/>
+
+<Callout type="gotcha">
+`Outputs` with `Export` creates a hard dependency: while another stack imports the value, you cannot change or delete the exporting resource. Many teams discover this when a "quick change" to a shared VPC stack is refused because six other stacks import its subnet ids.
+</Callout>
+
+## What does not belong in the template
+
+**Secrets.** A parameter with `NoEcho` is hidden in the console and is present in the template and in the stack's parameter list. Use a dynamic reference to Secrets Manager or Parameter Store, which resolves at deploy time and is never stored.
+
+**Anything that changes more often than the infrastructure.** A feature flag or a log level in a template means a stack update to change a boolean. Those belong in Parameter Store, read at runtime.
+
+<Snippet
+  lang="yaml"
+  filename="dynamic-references.yaml"
+  code={`Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]   # constrain it, or someone will typo it
+
+Resources:
+  Database:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      # Resolved at deploy time. The secret is never in the template,
+      # never in the stack's parameters, and never in CloudTrail.
+      MasterUserPassword: '{{resolve:secretsmanager:prod/db:SecretString:password}}'
+
+      # Read from Parameter Store the same way.
+      DBInstanceClass: '{{resolve:ssm:/prod/db/instance-class}}'
+
+      DeletionProtection: true`}
+/>
+
+## Intrinsic functions, briefly
+
+`!Ref` returns the thing's main identifier. `!GetAtt` returns a specific attribute. `!Sub` interpolates. `!If` selects on a condition.
+
+The one worth over-learning is `DependsOn` and when you do not need it: CloudFormation infers ordering from `!Ref` and `!GetAtt` automatically. Adding `DependsOn` where a reference already exists is noise; needing it where there is no reference — an internet gateway route that must wait for the attachment — is a real case.
+
+## Deletion policies decide what survives a mistake
+
+<Compare
+  columns={['DeletionPolicy: Delete', 'Retain', 'Snapshot']}
+  rows={[
+    { label: 'On stack delete', values: ['The resource goes', 'The resource stays, orphaned', 'A final snapshot is taken, then it goes'] },
+    { label: 'Default for', values: ['Almost everything', '—', '—'] },
+    { label: 'Right for', values: ['Stateless resources you can recreate', 'Anything holding data you cannot lose', 'Databases and volumes'] },
+  ]}
+  chooseWhen={[
+    'The resource is disposable — a security group, a role, a load balancer.',
+    'A bucket or a table whose deletion would be an incident, regardless of the stack.',
+    'A database, where you want it gone but want the data recoverable for a while.',
+  ]}
+/>
+
+<Callout type="security">
+`UpdateReplacePolicy` is the one people miss. `DeletionPolicy` covers stack deletion; `UpdateReplacePolicy` covers the far more common case where a property change forces CloudFormation to replace a resource. Without it, changing an RDS engine version can quietly destroy the old instance.
+</Callout>
+
+<Decision
+  question="A template stores a database password as a Parameter with NoEcho set to true. Is that safe?"
+  options={[
+    { id: 'a', text: 'Yes — NoEcho means the value is never stored or displayed' },
+    { id: 'b', text: 'No — the value is stored with the stack and visible to anyone who can describe it' },
+    { id: 'c', text: 'Only if the stack itself has a resource policy restricting access' },
+  ]}
+  answer="b"
+  reveal="(a) is what NoEcho sounds like and not what it does: it masks the value in the console and in DescribeStacks output, and the value is still supplied on every update and is present in the deployment pipeline's history and in whatever CI logs handled it. (c) is not a thing — stacks have no resource policy. The right answer is a dynamic reference: `{{resolve:secretsmanager:...}}` resolves at deploy time, so the secret never enters the template, the parameter list, or your pipeline."
+/>
+
+## The decision this enables
+
+You can look at a template and say which parts are describing infrastructure and which are smuggling configuration or secrets in with it — and move the second group somewhere they can change without a stack update.

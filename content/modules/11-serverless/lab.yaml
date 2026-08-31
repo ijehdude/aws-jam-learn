@@ -1,0 +1,328 @@
+module: serverless
+title: "Build an event-driven pipeline"
+intro: >
+  An order is placed and four things must happen, each with different
+  requirements. You will build the pipeline on a canvas that validates fan-out
+  semantics, dead-letter placement and ordering guarantees the way a reviewer
+  would — then find the two failures that look like code bugs and are not.
+estimatedMinutes: 25
+
+steps:
+  - id: brief
+    kind: instruction
+    title: Four consumers, four requirements
+    body: >
+      Billing must happen once, in order per customer, and its failure blocks
+      fulfilment. Warehouse must happen once, order does not matter, and it can
+      retry for hours. Analytics must not lose events and cares nothing about
+      latency. Email is best-effort — a failed email must never fail an order.
+      Today one function does all four in sequence.
+    expected: >
+      Four different shapes. Treating them identically is exactly what put a
+      best-effort email in the order's critical path.
+
+  - id: semantics
+    kind: choice
+    title: One queue or several?
+    body: >
+      A developer proposes one SQS queue with billing, warehouse and analytics
+      all polling it. What happens?
+    options:
+      - id: a
+        text: "Each order is processed by exactly one of the three, roughly at random"
+        correct: true
+        correction: >
+          Right, and the reason it ships is that it looks correct in testing
+          with one consumer running. A queue delivers each message once, so the
+          three compete and about a third of orders reach each. The fix is a
+          topic or bus, then a queue per consumer — which keeps the buffering
+          while giving each service its own copy.
+      - id: b
+        text: "Each service processes every order"
+        correct: false
+        correction: >
+          That describes a topic. A queue is a work distributor: one message,
+          one handler.
+      - id: c
+        text: "SQS rejects the second and third consumer"
+        correct: false
+        correction: >
+          SQS accepts any number of consumers without complaint, which is
+          precisely why this mistake reaches production.
+      - id: d
+        text: "Messages are duplicated automatically to each consumer"
+        correct: false
+        correction: >
+          SQS duplicates only through at-least-once redelivery — a different
+          behaviour, and the reason idempotency is mandatory.
+
+  - id: build-pipeline
+    kind: build
+    title: Build the fan-out pipeline
+    body: >
+      Build it. You need a producer, something that copies each event to
+      several consumers, a buffer in front of each consumer so one failing does
+      not affect the others, and somewhere for poison messages to go. The
+      validator checks fan-out semantics, dead-letter placement, and that
+      nothing is orphaned or loops.
+    canvas: event-pipeline
+    target:
+      semantics: fan-out
+      minConsumers: 2
+      requireDlq: true
+      requireBufferBeforeConsumer: true
+
+  - id: duplicate-writes
+    kind: inspect
+    title: Records written twice
+    body: >
+      The warehouse consumer is writing every reservation twice. The code has
+      been reviewed and looks correct. Here is the queue configuration and the
+      function's timeout.
+    artifact:
+      lang: json
+      content: |
+        {
+          "QueueName": "warehouse-queue",
+          "VisibilityTimeout": 60,
+          "MessageRetentionPeriod": 345600,
+          "RedrivePolicy": {
+            "deadLetterTargetArn": "arn:aws:sqs:eu-west-1:111111111111:warehouse-dlq",
+            "maxReceiveCount": 5
+          },
+          "_consumer": {
+            "FunctionName": "reserve-stock",
+            "Timeout": 120,
+            "ObservedDurationP95Seconds": 90
+          }
+        }
+    question: Why are records being written twice?
+    options:
+      - id: a
+        text: "Visibility timeout is 60 seconds but processing takes 90, so the message reappears mid-processing"
+        correct: true
+        correction: >
+          Exactly. The message becomes visible again while the first invocation
+          is still working, so a second consumer picks it up and both complete.
+          The guidance is a visibility timeout of at least six times the
+          function timeout — here that is 720 seconds, not 60. And make the
+          consumer idempotent regardless, because at-least-once delivery means
+          duplicates remain possible even with the timeout correct.
+      - id: b
+        text: "maxReceiveCount of 5 means the message is delivered five times"
+        correct: false
+        correction: >
+          maxReceiveCount is the number of *failed* receives before a message
+          moves to the DLQ. It does not cause redelivery of messages that are
+          being processed successfully.
+      - id: c
+        text: "SQS standard queues always deliver every message twice"
+        correct: false
+        correction: >
+          At-least-once means duplicates are possible, not routine. A duplicate
+          on every single message points at a configuration fault, and this one
+          is arithmetic.
+      - id: d
+        text: "The function timeout of 120 seconds is longer than the message retention period"
+        correct: false
+        correction: >
+          Retention is four days. The relevant comparison is between visibility
+          timeout and processing time.
+
+  - id: lost-events
+    kind: inspect
+    title: The events nobody knew were lost
+    body: >
+      A customer reports that some orders never reached the warehouse. The
+      warehouse queue is empty, its DLQ is empty, and CloudWatch shows the
+      function erroring intermittently three weeks ago. Here is the trigger
+      configuration.
+    artifact:
+      lang: json
+      content: |
+        {
+          "FunctionName": "record-analytics",
+          "InvocationType": "Event",
+          "_trigger": "EventBridge rule order.placed → Lambda (direct target)",
+          "EventInvokeConfig": {
+            "MaximumRetryAttempts": 2,
+            "MaximumEventAgeInSeconds": 21600,
+            "DestinationConfig": {}
+          }
+        }
+    question: Where did the events go?
+    options:
+      - id: a
+        text: "Asynchronous invocation retried twice, then discarded them — DestinationConfig is empty"
+        correct: true
+        correction: >
+          Right, and this is the quietest failure in the module. Asynchronous
+          invocation retries twice and then drops the event with no record that
+          it ever existed — the DLQ is empty because nothing was ever routed to
+          it. Set an OnFailure destination, or better, put a queue between the
+          bus and the function so a consumer outage becomes a backlog rather
+          than data loss.
+      - id: b
+        text: "The DLQ was configured on the queue, and there is no queue"
+        correct: false
+        correction: >
+          That is a good observation about the *shape* of the fix and not where
+          the events went. Even with no queue, an OnFailure destination would
+          have captured them.
+      - id: c
+        text: "MaximumEventAgeInSeconds expired before the retries completed"
+        correct: false
+        correction: >
+          Six hours is far longer than two retries take. The events were
+          discarded after the retries, not aged out.
+      - id: d
+        text: "EventBridge dropped them because the rule did not match"
+        correct: false
+        correction: >
+          Then the function would never have been invoked and would not have
+          been erroring. The logs show it running and failing.
+
+  - id: ordering
+    kind: choice
+    title: Ordering for billing
+    body: >
+      Billing must process each customer's transactions in order. There are
+      about 500 active customers and roughly 10 transactions per second in
+      total. What do you use?
+    options:
+      - id: a
+        text: "An SQS FIFO queue with the customer id as the message group id"
+        correct: true
+        correction: >
+          Right. Ordering is guaranteed within a message group and different
+          groups process in parallel, so 500 customers proceed concurrently
+          while each customer's transactions stay ordered. Ten per second is
+          comfortably inside FIFO throughput.
+      - id: b
+        text: "An SQS FIFO queue with one fixed message group id"
+        correct: false
+        correction: >
+          Technically ordered, and it gives strict global ordering at one
+          message at a time — 500 customers queued behind each other for a
+          guarantee nobody asked for.
+      - id: c
+        text: "A standard queue, with the consumer sorting by a sequence number"
+        correct: false
+        correction: >
+          A consumer cannot sort messages it has not received yet, and
+          buffering to reorder has no bound on how long it must wait.
+      - id: d
+        text: "Kinesis with the customer id as the partition key"
+        correct: false
+        correction: >
+          It would work, and it brings shards, iterator age and replay for a
+          workload that needs none of them. Right answer if several consumers
+          needed the same ordered data.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you built
+    body: >
+      A bus that copies each event, a queue per consumer so failures are
+      independent, a DLQ per queue with an alarm so poison messages are visible,
+      FIFO for the one consumer that needs ordering, and email removed from the
+      order's critical path entirely. Below is the pipeline.
+    snippet:
+      lang: yaml
+      filename: order-pipeline.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: order.placed fan-out — a queue per consumer, a DLQ per queue.
+
+        Resources:
+          OrderBus:
+            Type: AWS::Events::EventBus
+            Properties: { Name: orders }
+
+          # ── billing: ordered per customer, blocks fulfilment on failure ──
+          BillingQueue:
+            Type: AWS::SQS::Queue
+            Properties:
+              FifoQueue: true
+              ContentBasedDeduplication: true
+              # At least 6x the consumer's timeout, or the message reappears
+              # mid-processing and two consumers do the same work.
+              VisibilityTimeout: 720
+              RedrivePolicy:
+                deadLetterTargetArn: !GetAtt BillingDlq.Arn
+                maxReceiveCount: 5
+
+          # ── email: best-effort, and completely off the order path ────────
+          EmailQueue:
+            Type: AWS::SQS::Queue
+            Properties:
+              VisibilityTimeout: 180
+              RedrivePolicy:
+                deadLetterTargetArn: !GetAtt EmailDlq.Arn
+                maxReceiveCount: 3
+
+          BillingDlq: { Type: AWS::SQS::Queue, Properties: { FifoQueue: true } }
+          EmailDlq:   { Type: AWS::SQS::Queue }
+
+          # A DLQ with no alarm is a bin. This is what makes it a signal.
+          BillingDlqAlarm:
+            Type: AWS::CloudWatch::Alarm
+            Properties:
+              MetricName: ApproximateNumberOfMessagesVisible
+              Namespace: AWS/SQS
+              Dimensions:
+                - Name: QueueName
+                  Value: !GetAtt BillingDlq.QueueName
+              Statistic: Maximum
+              Period: 300
+              EvaluationPeriods: 1
+              Threshold: 0
+              ComparisonOperator: GreaterThanThreshold
+              TreatMissingData: notBreaching
+              AlarmActions: [!Ref PagerTopic]
+
+          # Backlog alarms use AGE, not depth: a big queue draining fast is
+          # healthy; a small one that has not moved in an hour is not.
+          BillingBacklogAlarm:
+            Type: AWS::CloudWatch::Alarm
+            Properties:
+              MetricName: ApproximateAgeOfOldestMessage
+              Namespace: AWS/SQS
+              Dimensions:
+                - Name: QueueName
+                  Value: !GetAtt BillingQueue.QueueName
+              Statistic: Maximum
+              Period: 300
+              EvaluationPeriods: 2
+              Threshold: 900
+              ComparisonOperator: GreaterThanThreshold
+              TreatMissingData: notBreaching
+
+          # Routing lives in the rule, so adding a consumer changes nothing
+          # about the producer.
+          BillingRule:
+            Type: AWS::Events::Rule
+            Properties:
+              EventBusName: !Ref OrderBus
+              EventPattern:
+                source: [orders]
+                detail-type: ['order.placed']
+              Targets:
+                - Arn: !GetAtt BillingQueue.Arn
+                  Id: billing
+                  SqsParameters: { MessageGroupId: 'customer' }
+
+          # Only large orders reach fraud review — a rule change, not a
+          # producer change.
+          FraudRule:
+            Type: AWS::Events::Rule
+            Properties:
+              EventBusName: !Ref OrderBus
+              EventPattern:
+                source: [orders]
+                detail-type: ['order.placed']
+                detail:
+                  amount: [{ numeric: ['>', 10000] }]
+              Targets:
+                - Arn: !GetAtt FraudQueue.Arn
+                  Id: fraud

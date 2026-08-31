@@ -1,0 +1,89 @@
+---
+slug: data-recovery-patterns
+title: Recovering data, service by service
+summary: What each data store gives you for free, what needs enabling, and the restore that is not an in-place rollback.
+estimatedMinutes: 11
+concepts: [aws-backup, s3-versioning, multi-az, cross-region-backup, rpo-rto]
+---
+
+Recovery mechanisms differ by service, and the differences are the ones that bite during an incident.
+
+## What each gives you
+
+<Compare
+  columns={['Service', 'Point-in-time recovery', 'The detail that catches people']}
+  rows={[
+    { label: 'RDS / Aurora', values: ['Yes, to any second in the retention window', 'A restore creates a NEW instance with a new endpoint'] },
+    { label: 'DynamoDB', values: ['Yes, 35 days, if enabled', 'Off by default; restores to a new table'] },
+    { label: 'EBS', values: ['No — snapshots at points in time', 'Snapshots are incremental but each is a full restore point'] },
+    { label: 'EFS', values: ['Via AWS Backup', 'Restores into a directory, not over the original'] },
+    { label: 'S3', values: ['Versioning, not time-based', 'A delete writes a marker; the version is still there'] },
+  ]}
+  chooseWhen={[
+    'You need to recover from a logical error at a known time — a bad migration.',
+    'You need a copy from a known good moment — before a deployment.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Every one of these restores to a **new** resource. There is no in-place rollback. That means recovery includes pointing the application at the new endpoint, which is a step people forget to include in the RTO — and a step that needs a plan when the endpoint is in a connection string on forty instances.
+</Callout>
+
+## S3 is different
+
+S3 has no point-in-time recovery. It has versioning, which is better for some failures and worse for others.
+
+A delete writes a **delete marker**; the previous version remains and removing the marker restores it. An overwrite creates a new version; the old one remains. Both are recoverable object by object.
+
+What versioning does not give you is "restore the bucket to how it looked at 09:00". Reconstructing that means listing versions and choosing per object, which for millions of objects is a job rather than a command.
+
+<Callout type="security">
+S3 Object Lock in compliance mode is the immutable version, and it must be enabled at bucket creation. It is the one recovery decision in this module that cannot be made later — worth knowing before you create the bucket rather than after.
+</Callout>
+
+## Multi-AZ is not backup, and replication is not backup
+
+Worth stating plainly because the confusion is expensive:
+
+<Compare
+  columns={['Mechanism', 'Protects against', 'Does not protect against']}
+  rows={[
+    { label: 'Multi-AZ', values: ['A zone failing', 'Deletion, corruption, a bad migration'] },
+    { label: 'Read replica', values: ['Read load; optionally a Region failure', 'Anything logical — it replicates the mistake'] },
+    { label: 'Cross-Region replication', values: ['A Region failing', 'Deletion, which replicates too'] },
+    { label: 'Backups', values: ['Deletion, corruption, mistakes', 'Nothing, if the restore has never been tested'] },
+    { label: 'Versioning', values: ['Overwrite and delete of individual objects', 'Bulk reconstruction to a point in time'] },
+  ]}
+  chooseWhen={[
+    'Availability — the service stays up when infrastructure fails.',
+    'Recoverability — the data comes back when a human or a script destroys it.',
+  ]}
+/>
+
+The row that matters is the third. **Replication faithfully copies a delete.** A design with cross-Region replication and no backups protects against a Region failure and not against a script that empties a table — and the second is far more likely.
+
+## Restoring at speed
+
+Two techniques worth knowing before you need them:
+
+- **EBS fast snapshot restore** pre-warms a snapshot in chosen Availability Zones so restored volumes deliver full performance immediately. Without it a restored volume is lazily loaded from S3 and is slow for the first read of every block — which is exactly when you are trying to bring a service back.
+- **Aurora Backtrack** rewinds a MySQL-compatible cluster in place, in minutes, without a restore. It is the closest thing to an in-place rollback and it has a limited window.
+
+<Callout type="cost">
+Fast snapshot restore is billed per snapshot per Availability Zone per hour, so it is expensive to leave on permanently. Enable it as part of the recovery procedure, or keep it on only for the snapshots that would be used first.
+</Callout>
+
+<Decision
+  question="A script deletes 40,000 objects from a versioned S3 bucket at 14:00. Cross-Region replication is enabled. How do you recover?"
+  options={[
+    { id: 'a', text: 'Remove the delete markers, restoring the previous versions in place' },
+    { id: 'b', text: 'Fail over to the replica bucket in the other Region' },
+    { id: 'c', text: 'Restore the bucket from an AWS Backup recovery point' },
+  ]}
+  answer="a"
+  reveal="(b) is the instinct and replication has already copied the deletes, so the replica is in the same state — replication protects against a Region failing, not against a mistake. (c) is possible if AWS Backup was configured for S3, and it is a slower path when the versions are already sitting in the bucket. (a) is the direct answer: a delete on a versioned bucket writes a marker and leaves the version beneath it, so removing the markers restores everything. Scripting it across 40,000 objects is an afternoon, which is why S3 Batch Operations exists."
+/>
+
+## The decision this enables
+
+You can name, for each data store, what recovery it offers and what the restore actually produces — and you know that every restore creates something new, which belongs in the RTO.

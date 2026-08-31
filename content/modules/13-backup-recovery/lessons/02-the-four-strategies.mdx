@@ -1,0 +1,96 @@
+---
+slug: the-four-strategies
+title: The four strategies
+summary: Backup and restore, pilot light, warm standby and multi-site — what each runs in the second Region, and what it costs.
+estimatedMinutes: 12
+concepts: [dr-strategy, pilot-light, warm-standby, cross-region-backup]
+---
+
+<Diagram id="dr-strategies" />
+
+## What is actually running
+
+The strategies differ in one dimension: **how much is running in the second Region before the disaster.**
+
+<Compare
+  columns={['Strategy', 'Running in the second Region', 'Recovery involves']}
+  rows={[
+    { label: 'Backup & restore', values: ['Nothing — backups in S3', 'Provisioning everything, then restoring'] },
+    { label: 'Pilot light', values: ['Data replicating; core services stopped', 'Starting what exists, scaling it up'] },
+    { label: 'Warm standby', values: ['A scaled-down but running copy', 'Scaling up and shifting traffic'] },
+    { label: 'Multi-site', values: ['Full capacity, serving traffic', 'Removing the failed Region from rotation'] },
+  ]}
+  chooseWhen={[
+    'RTO in hours and cost matters more than speed.',
+    'RTO in tens of minutes; the data is already there, the compute is not.',
+    'RTO in minutes; something is already running and warm.',
+    'RTO near zero, and the business can justify roughly double the infrastructure.',
+  ]}
+/>
+
+## Pilot light is the underrated one
+
+Pilot light replicates the **data** continuously while the compute sits switched off. The database replica is live; the application servers exist as AMIs and launch templates but run at zero.
+
+That splits the problem well: data replication is what takes time to establish and cannot be rushed during a disaster, while compute is what can be created in minutes from infrastructure as code.
+
+<Callout type="cost">
+Pilot light costs the storage and the database replica, which is a fraction of a full environment. For an RTO of an hour it is frequently the right answer, and it is skipped because "warm standby" sounds more serious.
+</Callout>
+
+## Warm standby is a scaled-down copy
+
+Everything runs, at minimum capacity. Two instances instead of twenty, a smaller database class. Traffic can be shifted immediately and then capacity scales up.
+
+The advantage over pilot light is not only speed — it is that **the standby is continuously exercised**. A pilot light environment that has never served a request may not work when it must. A warm standby serving synthetic traffic proves itself every day.
+
+## Multi-site active-active
+
+Both Regions serve real traffic. Failover is removing one from rotation, which makes it the only strategy where the recovery path is exercised constantly.
+
+The costs are real and often understated:
+
+- Roughly double the infrastructure.
+- Data must be replicated bidirectionally, which means conflict resolution.
+- Every deployment goes to two places, and drift between them is a permanent risk.
+- The operational surface doubles, and so does the number of things that can cause an outage.
+
+<Callout type="gotcha">
+Most teams that build multi-Region cannot operate it. The complexity causes more outages than the Region failures it prevents — and Region-wide failures are rare, while a botched bidirectional replication is not.
+</Callout>
+
+## Choosing
+
+Work from the numbers, then check the budget:
+
+<Snippet
+  lang="text"
+  filename="choosing.txt"
+  code={`RTO ≥ 24 hours   →  backup & restore
+RTO 1-12 hours   →  backup & restore if the restore fits; else pilot light
+RTO 10-60 min    →  pilot light, or warm standby if the data is large
+RTO < 10 min     →  warm standby
+RTO ~ 0          →  multi-site, and only if you can operate it
+
+Then sanity-check the RPO independently:
+  RPO ≥ hours     →  periodic snapshots, copied cross-Region
+  RPO minutes     →  continuous replication
+  RPO ~ 0         →  synchronous replication, which costs write latency`}
+/>
+
+The RPO check is separate. Continuous replication gives a small RPO regardless of which strategy you picked for RTO — pilot light with continuous replication has an RPO of seconds and an RTO of an hour, which is a perfectly coherent design.
+
+<Decision
+  question="A retailer needs an RTO of 30 minutes and an RPO of 5 minutes for its order system. The budget will not stretch to a second full environment. What do you propose?"
+  options={[
+    { id: 'a', text: 'Pilot light: continuous database replication, compute defined but not running' },
+    { id: 'b', text: 'Backup and restore with 5-minute snapshots' },
+    { id: 'c', text: 'Multi-site active-active' },
+  ]}
+  answer="a"
+  reveal="(b) meets the RPO and misses the RTO badly — provisioning an environment and restoring a database is hours, not thirty minutes. (c) meets both comfortably and is the option the budget explicitly rules out. (a) separates the two numbers: continuous replication gives an RPO of seconds, and compute defined as infrastructure-as-code launches in well under thirty minutes. The critical caveat is that it must be tested, because a pilot light that has never been lit is an assumption."
+/>
+
+## The decision this enables
+
+You can map two numbers and a budget onto a strategy, and you know that RPO and RTO are answered by different mechanisms — replication for one, pre-provisioned compute for the other.

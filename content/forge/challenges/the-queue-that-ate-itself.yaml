@@ -1,0 +1,265 @@
+id: the-queue-that-ate-itself
+title: "The queue that ate itself"
+domain: resilient
+difficulty: hard
+brief: >
+  An order-processing pipeline reads from SQS and writes to a payments API.
+  Overnight, a single malformed message arrived. This morning there are 84,000
+  messages in the queue, the payments provider has rate-limited you, and
+  reconciliation reports 212 customers charged twice. Nothing crashed. Every
+  component did what it was told.
+timeLimitSeconds: 1500
+concepts: [sqs, dlq, idempotency, event-driven, lambda-pattern, sqs-fifo, cloudwatch-alarm]
+modules: [serverless, monitoring-scaling]
+
+tasks:
+  - id: the-mechanism
+    prompt: >
+      Explain the 84,000 messages. Here is the queue configuration.
+    artifact:
+      label: "Queue configuration"
+      lang: json
+      content: |
+        {
+          "QueueName": "orders-in",
+          "VisibilityTimeout": 30,
+          "MessageRetentionPeriod": 345600,
+          "RedrivePolicy": null,
+          "ConsumerTimeoutSeconds": 45
+        }
+    points: 15
+    options:
+      - id: a
+        text: "No dead-letter queue, and a consumer that takes longer than the visibility timeout — so the poison message is redelivered forever while its retries crowd out real work"
+        correct: true
+        why: >
+          Two defects compounding. With no redrive policy, a message that never
+          succeeds is retried until it expires four days later. With a consumer
+          slower than the 30-second visibility timeout, every message becomes
+          visible again mid-processing, so the queue multiplies work it has
+          already handed out.
+      - id: b
+        text: "The producer retried on timeout and duplicated its own messages"
+        correct: false
+        why: >
+          A producer retry storm is possible and would not produce a backlog
+          that grows from one malformed message, which is the sequence
+          described.
+        constraint_flip: >
+          It is the right explanation when the duplicate messages have distinct
+          message ids and arrive in bursts matching the producer's retry
+          schedule — worth checking in the logs before you rule it out.
+      - id: c
+        text: "The queue is standard rather than FIFO, so it delivered messages out of order and the consumer re-read them"
+        correct: false
+        why: >
+          Out-of-order delivery does not cause redelivery, and standard queues
+          are the right default here. Ordering is not the failing property.
+        constraint_flip: >
+          FIFO becomes the right choice if the business genuinely requires
+          per-customer ordering — and note it would not have prevented any of
+          this.
+      - id: d
+        text: "The retention period of four days is too long, so old messages accumulated"
+        correct: false
+        why: >
+          Retention is the ceiling on how long the failure can persist, not its
+          cause. Shortening it hides the backlog by discarding real orders.
+        constraint_flip: >
+          Retention is the right dial when messages genuinely lose value with
+          age — a live telemetry feed where a four-hour-old reading is worse
+          than none.
+    hints:
+      - text: >
+          Compare the visibility timeout with how long the consumer actually
+          takes.
+      - text: >
+          Then ask what happens to a message that can never succeed and has
+          nowhere to go.
+    debrief: >
+      A visibility timeout shorter than processing time turns one message into
+      many. No dead-letter queue means a poison message never leaves. Together
+      they are a backlog generator.
+
+  - id: the-double-charges
+    prompt: >
+      212 customers were charged twice. Which property was missing?
+    points: 15
+    options:
+      - id: a
+        text: "Idempotency in the payment call — a deterministic key derived from the order, so a repeated request is recognised rather than re-executed"
+        correct: true
+        why: >
+          At-least-once delivery is a guarantee, not a bug: any queue will
+          eventually deliver a message twice. The only defence that holds is a
+          consumer whose second execution is a no-op, and for a payments API
+          that means an idempotency key the provider deduplicates against.
+      - id: b
+        text: "Exactly-once delivery, which a FIFO queue would have provided"
+        correct: false
+        why: >
+          FIFO gives exactly-once *processing* within a five-minute
+          deduplication window, against duplicate sends. It does not prevent
+          redelivery after a visibility timeout expires mid-processing, which
+          is what happened.
+        constraint_flip: >
+          FIFO deduplication genuinely solves the case where the *producer*
+          sends the same message twice inside five minutes — a different
+          duplicate, with a different fix.
+      - id: c
+        text: "A database transaction spanning the queue read and the payment call"
+        correct: false
+        why: >
+          You cannot enlist a third-party HTTP API in a database transaction.
+          Distributed transactions across a payment provider are not available
+          at any price.
+        constraint_flip: >
+          Transactional outbox is the right pattern for the half you *do*
+          control — writing the order and its outbound event atomically in your
+          own database.
+      - id: d
+        text: "A longer visibility timeout, so no message is processed twice"
+        correct: false
+        why: >
+          It reduces the frequency and does not remove the case: a consumer
+          that crashes after charging and before deleting will redeliver
+          regardless of timeout.
+        constraint_flip: >
+          Raising the timeout to comfortably exceed processing time is
+          absolutely part of the fix — it just cannot be the whole of it.
+    hints:
+      - text: >
+          Assume the message will be delivered twice. It is not an assumption,
+          it is the contract.
+      - text: >
+          What could the consumer send with the request so the provider knows
+          it has seen it?
+    debrief: >
+      At-least-once delivery makes idempotency a requirement of the consumer,
+      not an optimisation. Design every handler so the second run changes
+      nothing.
+
+  - id: the-recovery
+    prompt: >
+      Right now: 84,000 messages, a rate-limited provider, and customers
+      waiting. What is your sequence?
+    points: 15
+    options:
+      - id: a
+        text: "Stop the consumers, attach a DLQ with a low maxReceiveCount, fix the timeout, deploy idempotency, then resume with reduced concurrency"
+        correct: true
+        why: >
+          Stopping first ends the double-charging and the rate-limit pressure.
+          The DLQ and the timeout stop the backlog regenerating. Idempotency
+          makes the replay safe. Reduced concurrency respects the provider
+          while you drain.
+      - id: b
+        text: "Purge the queue and ask customers to resubmit failed orders"
+        correct: false
+        why: >
+          It discards tens of thousands of legitimate orders to remove one bad
+          message, and converts a technical incident into a commercial one.
+        constraint_flip: >
+          Purging is defensible when the messages are genuinely worthless — a
+          replayable telemetry stream, or a queue you can regenerate from the
+          source of truth.
+      - id: c
+        text: "Scale the consumers up to drain the backlog faster"
+        correct: false
+        why: >
+          More consumers means more concurrent duplicate charges and harder
+          rate-limiting, and the poison message still cannot succeed. It
+          accelerates every part of the problem.
+        constraint_flip: >
+          Scaling out is the right response to a backlog caused purely by a
+          traffic spike, where each message succeeds and there is no downstream
+          limit.
+      - id: d
+        text: "Move the backlog to a second queue and process it slowly out of band"
+        correct: false
+        why: >
+          It relieves the pressure and carries every defect across with the
+          messages — the same consumer will double-charge from the new queue.
+        constraint_flip: >
+          Draining to a side queue is a sound tactic once the consumer is
+          fixed, when you want new orders served at full speed while the
+          backlog is worked through separately.
+    hints:
+      - text: >
+          Order the actions by whether they stop harm, prevent recurrence, or
+          resume service. Do them in that order.
+    debrief: >
+      Stop the harm, remove the mechanism, make the replay safe, then resume
+      within the downstream's limits. Draining before the fix repeats the
+      incident faster.
+
+  - id: the-alarm
+    prompt: >
+      What alarm would have caught this in minutes rather than hours?
+    points: 10
+    options:
+      - id: a
+        text: "ApproximateAgeOfOldestMessage crossing a threshold well below the retention period"
+        correct: true
+        why: >
+          Age is the metric that distinguishes a busy queue from a stuck one. A
+          queue can be deep and healthy; a queue whose oldest message keeps
+          getting older is failing, and this alarm fires on the first poison
+          message rather than on the eighty-thousandth.
+      - id: b
+        text: "ApproximateNumberOfMessagesVisible above a fixed threshold"
+        correct: false
+        why: >
+          Depth alarms fire on legitimate traffic spikes and stay quiet during
+          a slow poison-message loop until the backlog is already large.
+        constraint_flip: >
+          Depth is the right alarm when there is a hard capacity constraint
+          downstream and you need to shed load before reaching it.
+      - id: c
+        text: "Consumer error rate above one percent"
+        correct: false
+        why: >
+          The consumer was not erroring in a way that shows up as an error rate
+          — it was timing out and being redelivered, which many runtimes report
+          as a successful invocation that simply took too long.
+        constraint_flip: >
+          An error-rate alarm is exactly right for a consumer that fails loudly
+          — a deployment that breaks deserialisation, say.
+      - id: d
+        text: "NumberOfMessagesSent dropping to zero"
+        correct: false
+        why: >
+          It monitors the producer. The producer was healthy throughout; that
+          is why the backlog grew.
+        constraint_flip: >
+          A send-rate alarm is the right detection for an upstream outage,
+          where silence is the symptom.
+    hints:
+      - text: >
+          Deep and moving is fine. Deep and stationary is not. Which metric can
+          tell them apart?
+    debrief: >
+      Alarm on the age of the oldest message. It is the single metric that
+      separates "busy" from "stuck", and it fires early.
+
+reference:
+  summary: >
+    At-least-once delivery plus a slow consumer plus no dead-letter queue
+    produced a self-amplifying backlog and duplicate charges. The durable fixes
+    are a DLQ, a visibility timeout that exceeds processing time, idempotency
+    keys, and an age-based alarm.
+  decisions:
+    - label: "Backlog mechanism"
+      choice: "No DLQ, and processing time exceeding the visibility timeout"
+    - label: "Duplicate charges"
+      choice: "Missing idempotency key on the payment call"
+    - label: "Recovery order"
+      choice: "Stop, add DLQ and fix timeout, deploy idempotency, resume at reduced concurrency"
+    - label: "Detection"
+      choice: "Alarm on ApproximateAgeOfOldestMessage"
+
+reference_links:
+  - label: "Amazon SQS visibility timeout"
+    url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html"
+  - label: "Amazon SQS dead-letter queues"
+    url: "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html"

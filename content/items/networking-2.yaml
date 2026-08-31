@@ -1,0 +1,956 @@
+# Module 10 — Networking, Part 2.
+
+- id: net2-transitive-01
+  type: scenario
+  module: networking-2
+  domain: resilient
+  concepts: [vpc-peering, transit-gateway]
+  difficulty: medium
+  stem: >
+    VPC A is peered with VPC B, and VPC B is peered with VPC C. A team adds a
+    route in A's route table for C's CIDR, pointing at the A-to-B peering
+    connection. Traffic from A to C still fails. Why?
+  options:
+    - id: a
+      text: "Peering is not transitive — traffic will not route through B, and no route makes it"
+      correct: true
+      why: >
+        A peering connection carries traffic only between its two VPCs. There
+        is no mechanism by which B forwards it onward, which is exactly the
+        limitation Transit Gateway exists to remove.
+    - id: b
+      text: "The route needs to point at B's peering connection to C instead"
+      correct: false
+      why: >
+        A cannot reference a peering connection it is not a participant in.
+        The route would be rejected.
+      constraint_flip: >
+        Referencing another attachment's route is precisely how a Transit
+        Gateway works — propagation puts C's routes into A's table, and the
+        gateway does the forwarding.
+    - id: c
+      text: "B needs an instance configured to forward the traffic"
+      correct: false
+      why: >
+        A NAT or router instance in B could technically forward it, at the cost
+        of an appliance to run, scale and patch for something a hub does
+        natively.
+      constraint_flip: >
+        A forwarding appliance is a legitimate design when you need inspection
+        of that traffic — which is what a Gateway Load Balancer in an
+        inspection VPC does properly.
+    - id: d
+      text: "The CIDRs overlap, so the route is ambiguous"
+      correct: false
+      why: >
+        Overlapping CIDRs would have prevented the peering connections being
+        created at all.
+      constraint_flip: >
+        Overlap is exactly the blocker when a peering request fails outright
+        rather than routing failing afterwards — a different symptom with a
+        different fix.
+  explanation: >
+    Non-transitivity is why connection count grows as n(n-1)/2 and why a hub
+    VPC built from peering does not work. It is the single property that
+    decides between peering and Transit Gateway.
+  reference:
+    - label: "VPC peering limitations"
+      url: "https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html"
+  variants: 2
+
+- id: net2-tgw-scale-02
+  type: tradeoff
+  module: networking-2
+  domain: cost
+  concepts: [transit-gateway, vpc-peering, direct-connect]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    Three VPCs are peered in a full mesh. Four more are planned this year, and
+    the new ones need on-premises connectivity. Reducing ongoing operational
+    effort is the priority.
+  options:
+    - id: a
+      text: "Transit Gateway, migrating the existing peerings onto it"
+      correct: true
+      why: >
+        Seven attachments instead of twenty-one peerings, one VPN or Direct
+        Connect attached once and reachable by whichever spokes you propagate
+        it to, and segmentation expressed in route tables.
+    - id: b
+      text: "Continue with peering, adding a VPN per VPC for on-premises"
+      correct: false
+      why: >
+        Twenty-one peerings and seven VPN connections, each separately
+        configured and each a chance for drift.
+      constraint_flip: >
+        Peering plus a per-VPC VPN is reasonable for two VPCs where the hourly
+        Transit Gateway attachment charge would not be repaid.
+    - id: c
+      text: "Peer the new VPCs to one hub VPC and route through it"
+      correct: false
+      why: >
+        Peering is not transitive, so traffic will not route through the hub
+        regardless of what the route tables say.
+      constraint_flip: >
+        A hub VPC does work when it runs forwarding appliances behind a Gateway
+        Load Balancer — an inspection design, not a routing shortcut.
+    - id: d
+      text: "Move all workloads into a single large VPC"
+      correct: false
+      why: >
+        It removes the connectivity problem by removing every isolation
+        boundary, including the ones deliberately chosen.
+      constraint_flip: >
+        Consolidating into fewer VPCs is genuinely right when the VPCs were
+        created without a reason — sprawl rather than segmentation.
+  explanation: >
+    The crossover is around four or five VPCs, and arrives sooner when
+    on-premises connectivity is needed. Beyond it, the argument is segmentation
+    expressed in route tables rather than the connection count.
+  reference:
+    - label: "AWS Transit Gateway"
+      url: "https://docs.aws.amazon.com/vpc/latest/tgw/what-is-transit-gateway.html"
+  variants: 2
+
+- id: net2-endpoint-cost-03
+  type: scenario
+  module: networking-2
+  domain: cost
+  concepts: [gateway-endpoint, interface-endpoint, nat-gateway]
+  difficulty: medium
+  stem: >
+    Private subnets pull large container images from ECR and write logs to S3
+    through a NAT gateway. NAT data processing is the largest line on the
+    network bill. What do you add?
+  options:
+    - id: a
+      text: "A gateway endpoint for S3 and interface endpoints for ECR"
+      correct: true
+      why: >
+        The S3 gateway endpoint is free and removes that traffic from NAT
+        processing entirely. ECR interface endpoints cost hourly but far less
+        than processing every image pull.
+    - id: b
+      text: "A second NAT gateway to spread the load"
+      correct: false
+      why: >
+        It spreads the same traffic across two gateways and doubles the hourly
+        charge, while the per-GB processing is identical.
+      constraint_flip: >
+        A second NAT gateway is exactly right when the problem is availability
+        rather than cost — one per AZ so a zone failure does not remove
+        outbound access everywhere.
+    - id: c
+      text: "A Transit Gateway with a centralised egress VPC"
+      correct: false
+      why: >
+        A sound pattern for many VPCs, and it would still process this traffic
+        through a NAT gateway while adding Transit Gateway per-GB on top.
+      constraint_flip: >
+        Centralised egress is right at a dozen or more VPCs where the NAT
+        hourly savings genuinely outweigh the added per-GB processing.
+    - id: d
+      text: "Move the workload to public subnets so it reaches the internet directly"
+      correct: false
+      why: >
+        It removes the NAT charge by making every instance directly addressable
+        from the internet, which trades a cost line for an exposure problem.
+      constraint_flip: >
+        A public subnet is right for something that genuinely must accept
+        inbound traffic — a load balancer node or a bastion.
+  explanation: >
+    Remove avoidable traffic before consolidating what remains. The S3 gateway
+    endpoint is free and is frequently the single largest network saving
+    available in a VPC.
+  reference:
+    - label: "Gateway endpoints"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html"
+  variants: 2
+
+- id: net2-privatelink-04
+  type: scenario
+  module: networking-2
+  domain: secure
+  concepts: [privatelink, vpc-peering, transit-gateway]
+  difficulty: medium
+  stem: >
+    A partner needs to call one internal API. They propose a VPC peering
+    connection between their VPC and yours. What do you counter with?
+  options:
+    - id: a
+      text: "PrivateLink, exposing that one API as an endpoint service"
+      correct: true
+      why: >
+        It shares a service rather than a network: one endpoint, one port, one
+        direction, overlapping CIDRs are fine, and the blast radius of a
+        mistake is that endpoint service.
+    - id: b
+      text: "Peering, with route tables limited to the API's subnet"
+      correct: false
+      why: >
+        Route tables control routes, and a single edit by either side widens it.
+        It also requires non-overlapping CIDRs with a network you do not
+        control.
+      constraint_flip: >
+        Narrow peering routes are reasonable between environments you own on
+        both sides, where you control both route tables and both address plans.
+    - id: c
+      text: "A Transit Gateway attachment for the partner's VPC"
+      correct: false
+      why: >
+        That grants reachability to whatever the gateway's route tables permit
+        — a larger share than peering, not a smaller one.
+      constraint_flip: >
+        A Transit Gateway attachment is right for a partner who is effectively
+        part of your network — an acquired company being integrated.
+    - id: d
+      text: "A public API endpoint restricted by IP allow-list"
+      correct: false
+      why: >
+        It puts the API on the internet and relies on an address list that
+        changes, which is weaker than never being reachable publicly at all.
+      constraint_flip: >
+        A public endpoint with an allow-list is the pragmatic answer when the
+        partner is not on AWS and PrivateLink is therefore unavailable.
+  explanation: >
+    The distinguishing question is whether you are sharing a network or a
+    service. PrivateLink is one-way, one service, and works with overlapping
+    address space because there is no route at all.
+  reference:
+    - label: "AWS PrivateLink"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/what-is-privatelink.html"
+  variants: 2
+
+- id: net2-dx-encryption-05
+  type: mcq
+  module: networking-2
+  domain: secure
+  concepts: [direct-connect, site-to-site-vpn]
+  difficulty: medium
+  stem: >
+    A compliance requirement states that all traffic between the data centre
+    and AWS must be encrypted in transit. The company has a Direct Connect
+    circuit. What is needed?
+  options:
+    - id: a
+      text: "MACsec, or an IPsec VPN running over the Direct Connect"
+      correct: true
+      why: >
+        Direct Connect is a private circuit, not an encrypted one. Traffic
+        crosses it in the clear unless you add MACsec at layer 2 or run a VPN
+        over the top.
+    - id: b
+      text: "Nothing — Direct Connect is a private circuit and is therefore encrypted"
+      correct: false
+      why: >
+        Private and encrypted are different properties. The circuit is not
+        shared; the traffic is still readable by anyone with access to it.
+      constraint_flip: >
+        This reasoning is sound when the requirement is *physical isolation*
+        rather than encryption — some regulations ask for exactly that and
+        Direct Connect satisfies them directly.
+    - id: c
+      text: "Enable encryption on the virtual private gateway"
+      correct: false
+      why: >
+        There is no such setting. The virtual private gateway terminates VPN
+        tunnels, which carry their own IPsec.
+      constraint_flip: >
+        The virtual private gateway is where encryption lives for a VPN
+        connection — which is why running a VPN over Direct Connect works.
+    - id: d
+      text: "Replace the Direct Connect with a Site-to-Site VPN"
+      correct: false
+      why: >
+        That would satisfy encryption and discard the consistent latency and
+        cheaper data transfer the circuit was bought for.
+      constraint_flip: >
+        Replacing the circuit is right when the traffic volume no longer
+        justifies it and the internet path is adequate — a cost decision rather
+        than a compliance one.
+  explanation: >
+    Direct Connect is unencrypted by default. This is one of the most commonly
+    assumed properties in AWS networking, and it appears in audits regularly.
+  reference:
+    - label: "Direct Connect encryption"
+      url: "https://docs.aws.amazon.com/directconnect/latest/UserGuide/encryption-in-transit.html"
+  variants: 2
+
+- id: net2-hybrid-timeline-06
+  type: tradeoff
+  module: networking-2
+  domain: resilient
+  concepts: [direct-connect, site-to-site-vpn]
+  difficulty: easy
+  priority: operational-effort
+  stem: >
+    Connectivity to an on-premises data centre is needed within a fortnight for
+    a migration. Later, a database replication link will need consistent
+    latency. What do you do?
+  options:
+    - id: a
+      text: "Start a Site-to-Site VPN now and order Direct Connect in parallel"
+      correct: true
+      why: >
+        A VPN is available in under an hour and unblocks the migration. The
+        circuit arrives when it arrives, and the VPN then becomes the backup
+        path rather than being discarded.
+    - id: b
+      text: "Order Direct Connect and wait for it before starting the migration"
+      correct: false
+      why: >
+        A Direct Connect circuit is physical and takes weeks to months. The
+        fortnight deadline is missed before any data moves.
+      constraint_flip: >
+        Waiting is right when there is no deadline and the traffic genuinely
+        cannot cross the internet even temporarily — a regulated dataset with
+        no exceptions.
+    - id: c
+      text: "Use a VPN permanently with two tunnels for resilience"
+      correct: false
+      why: >
+        It meets the deadline and leaves database replication on a path whose
+        latency varies with the internet.
+      constraint_flip: >
+        A VPN-only design is right when traffic volume is modest and latency
+        variation is tolerable — which describes most non-replication hybrid
+        traffic.
+    - id: d
+      text: "Use AWS DataSync over the internet instead of a network connection"
+      correct: false
+      why: >
+        DataSync moves files. It does not provide the routed connectivity the
+        migration and the replication link need.
+      constraint_flip: >
+        DataSync is exactly right when the requirement is a bulk one-off
+        transfer rather than ongoing connectivity.
+  explanation: >
+    The standard sequence is VPN now, circuit later, VPN repurposed as backup.
+    A single Direct Connect is a single point of failure, so the VPN earns its
+    place permanently.
+  reference:
+    - label: "AWS Direct Connect resiliency"
+      url: "https://docs.aws.amazon.com/directconnect/latest/UserGuide/disaster-recovery-resiliency.html"
+  variants: 2
+
+- id: net2-geolocation-07
+  type: scenario
+  module: networking-2
+  domain: secure
+  concepts: [route53-policy]
+  difficulty: medium
+  stem: >
+    A regulator requires that users in Germany are always served from the
+    Frankfurt Region, even when Ireland would be measurably faster for them.
+    Which Route 53 routing policy?
+  options:
+    - id: a
+      text: "Geolocation"
+      correct: true
+      why: >
+        It routes on where the client is, regardless of measured latency, which
+        is exactly what a residency requirement asks for. Remember a default
+        record for clients Route 53 cannot place.
+    - id: b
+      text: "Latency-based routing"
+      correct: false
+      why: >
+        Latency routes to whichever Region measures fastest, which for a user
+        in southern Germany could be Ireland. "Usually nearest" does not
+        satisfy a legal requirement.
+      constraint_flip: >
+        Latency routing is right when the goal is performance and there is no
+        legal constraint on where a user is served from.
+    - id: c
+      text: "Weighted routing with 100% to Frankfurt for German traffic"
+      correct: false
+      why: >
+        Weighting splits traffic by proportion and has no concept of where a
+        client is.
+      constraint_flip: >
+        Weighted routing is exactly right for a gradual rollout or a canary —
+        "send 10% to the new version".
+    - id: d
+      text: "Failover routing with Frankfurt as primary"
+      correct: false
+      why: >
+        Failover sends everyone to the primary regardless of location, and
+        would send German users to Ireland if Frankfurt were unhealthy —
+        breaking the requirement precisely when it matters.
+      constraint_flip: >
+        Failover is right when there is a clear primary and standby and no
+        location constraint — the classic disaster recovery routing.
+  explanation: >
+    Latency and geolocation are constantly confused. If the requirement is
+    legal, it is geolocation; if it is performance, it is latency.
+  reference:
+    - label: "Route 53 routing policies"
+      url: "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy.html"
+  variants: 3
+
+- id: net2-hybrid-dns-08
+  type: scenario
+  module: networking-2
+  domain: resilient
+  concepts: [dns-resolution, site-to-site-vpn, direct-connect]
+  difficulty: hard
+  stem: >
+    A VPN to an on-premises data centre is established and routing works —
+    instances can reach on-premises servers by IP address. Connecting by
+    hostname fails. What is missing?
+  options:
+    - id: a
+      text: "Route 53 Resolver outbound endpoint with forwarding rules for the on-premises domain"
+      correct: true
+      why: >
+        Neither a VPN nor Direct Connect resolves names. VPC instances query the
+        VPC resolver, which knows nothing about on-premises zones until an
+        outbound endpoint forwards those queries.
+    - id: b
+      text: "A private hosted zone for the on-premises domain in Route 53"
+      correct: false
+      why: >
+        That would require maintaining a duplicate of the on-premises zone in
+        AWS, which drifts immediately.
+      constraint_flip: >
+        A private hosted zone is exactly right for names you own *in* AWS that
+        on-premises systems need to resolve — the other direction, paired with
+        an inbound endpoint.
+    - id: c
+      text: "Security group rules allowing DNS on port 53"
+      correct: false
+      why: >
+        Instances are querying the VPC resolver, which is reachable regardless.
+        The resolver simply has no answer.
+      constraint_flip: >
+        Port 53 rules genuinely matter on the resolver endpoint's own security
+        group, which must allow queries from the resolvers on the other side.
+    - id: d
+      text: "The VPN tunnel needs DNS traffic explicitly permitted in its routing"
+      correct: false
+      why: >
+        Routing already works, as the scenario states. The gap is resolution,
+        not reachability.
+      constraint_flip: >
+        Route propagation does matter for the resolver endpoint's own subnets —
+        they must be able to reach the on-premises DNS servers.
+  explanation: >
+    Connectivity that works by IP and fails by hostname is a Route 53 Resolver
+    gap. Outbound endpoints forward VPC queries to on-premises; inbound
+    endpoints let on-premises query AWS.
+  reference:
+    - label: "Route 53 Resolver"
+      url: "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver.html"
+  variants: 2
+
+- id: net2-segmentation-09
+  type: mcq
+  module: networking-2
+  domain: secure
+  concepts: [transit-gateway, vpc-peering]
+  difficulty: hard
+  stem: >
+    A sandbox VPC must never reach production. The network uses a full peering
+    mesh. Why is "we did not create that peering connection" a weak control?
+  options:
+    - id: a
+      text: "Absence of a connection is not enforced — anyone with permission can add one"
+      correct: true
+      why: >
+        Segmentation by omission depends on nobody creating the connection, for
+        the life of the estate. A Transit Gateway route table expresses the
+        prohibition as a property that adding attachments does not change.
+    - id: b
+      text: "Peering connections are created automatically between VPCs in an account"
+      correct: false
+      why: >
+        They are not. Every peering connection is deliberate, which is why the
+        control feels adequate until someone is deliberate.
+      constraint_flip: >
+        Automatic connectivity genuinely is the default *within* a VPC, where
+        the local route cannot be removed — which is a real and different
+        surprise.
+    - id: c
+      text: "Peering connections expire and may be recreated with wider routes"
+      correct: false
+      why: >
+        Peering connections do not expire.
+      constraint_flip: >
+        Expiry is worth designing in for *access* grants — a role trust policy
+        with a DateLessThan condition — which is the module 2 pattern.
+    - id: d
+      text: "Route tables are evaluated in order, so a later route can override the absence"
+      correct: false
+      why: >
+        Route tables use longest prefix match, and with no peering connection
+        there is nothing for a route to point at.
+      constraint_flip: >
+        Longest prefix match does decide the outcome when several routes exist
+        — the module 3 lesson, and the reason a more specific route can
+        redirect traffic unexpectedly.
+  explanation: >
+    Enforced segmentation means adding a VPC cannot change what the sandbox can
+    reach. That is a property of a Transit Gateway route table and not of a
+    peering mesh, and it is the real argument for a hub.
+  reference:
+    - label: "Transit Gateway route tables"
+      url: "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html"
+  variants: 2
+
+- id: net2-endpoint-policy-10
+  type: mcq
+  module: networking-2
+  domain: secure
+  concepts: [gateway-endpoint, interface-endpoint, privatelink]
+  difficulty: hard
+  stem: >
+    What does an S3 VPC endpoint policy give you that an IAM policy cannot?
+  options:
+    - id: a
+      text: "It limits which buckets are reachable through the network, regardless of the caller's credentials"
+      correct: true
+      why: >
+        IAM governs what your principals may do. An endpoint policy governs
+        what is reachable at all, so a compromised instance with valid
+        credentials still cannot copy data to an attacker's bucket.
+    - id: b
+      text: "It encrypts traffic to S3"
+      correct: false
+      why: >
+        Traffic to S3 is already TLS-protected. The endpoint changes the path,
+        not the encryption.
+      constraint_flip: >
+        A bucket policy condition on aws:SecureTransport is the control that
+        genuinely enforces encryption in transit — a different mechanism for a
+        different requirement.
+    - id: c
+      text: "It removes the need for bucket policies"
+      correct: false
+      why: >
+        Bucket policies still apply. The endpoint policy is an additional
+        constraint, not a replacement.
+      constraint_flip: >
+        A bucket policy with an aws:SourceVpce condition is the mirror image —
+        the bucket refusing anything that did not arrive through your endpoint.
+    - id: d
+      text: "It allows cross-Region access to buckets"
+      correct: false
+      why: >
+        Endpoints are Regional. They do not extend reach across Regions.
+      constraint_flip: >
+        Cross-Region access is what S3 Cross-Region Replication or a
+        multi-Region access point provides — a different problem entirely.
+  explanation: >
+    An endpoint policy is the network half of a data perimeter. Combined with
+    a bucket policy naming your VPC endpoint, it closes an exfiltration path
+    that IAM alone leaves open.
+  reference:
+    - label: "VPC endpoint policies"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html"
+  variants: 2
+
+- id: net2-private-dns-11
+  type: scenario
+  module: networking-2
+  domain: cost
+  concepts: [interface-endpoint, dns-resolution, nat-gateway]
+  difficulty: hard
+  stem: >
+    Interface endpoints for Secrets Manager were created weeks ago, and the NAT
+    gateway processing charge has not changed at all. What do you check?
+  options:
+    - id: a
+      text: "Whether private DNS is enabled on the endpoint, and DNS support on the VPC"
+      correct: true
+      why: >
+        Without private DNS the public service name still resolves to a public
+        address, so calls continue out through the NAT gateway while the
+        endpoint sits unused and billed hourly.
+    - id: b
+      text: "Whether the endpoint's security group allows outbound traffic"
+      correct: false
+      why: >
+        An endpoint's security group governs inbound traffic from your
+        instances. Outbound rules on it are not what routes the calls.
+      constraint_flip: >
+        The endpoint's *inbound* rules are the right thing to check when calls
+        fail entirely rather than silently taking the old path — they must
+        allow HTTPS from the instances' security group.
+    - id: c
+      text: "Whether the route table has a route to the endpoint"
+      correct: false
+      why: >
+        Interface endpoints are reached by IP address through an ENI in the
+        subnet. No route table entry is involved.
+      constraint_flip: >
+        A route table entry is exactly what a *gateway* endpoint needs — the
+        prefix list route for S3 or DynamoDB, which is the other endpoint type.
+    - id: d
+      text: "Whether the instances have permission to use the endpoint"
+      correct: false
+      why: >
+        There is no separate permission to use an endpoint. The endpoint policy
+        would cause a denial rather than a silent fallback.
+      constraint_flip: >
+        An overly restrictive endpoint policy is the right suspect when calls
+        start failing with access denied after the endpoint is created.
+  explanation: >
+    An endpoint with private DNS disabled is billed and bypassed. It is the
+    most common reason a VPC endpoint appears to have done nothing.
+  reference:
+    - label: "Interface endpoints and private DNS"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-aws-services.html"
+  variants: 2
+
+- id: net2-tgw-tables-12
+  type: ordering
+  module: networking-2
+  domain: secure
+  concepts: [transit-gateway, route-table]
+  difficulty: hard
+  stem: >
+    Arrange the steps of segmenting a Transit Gateway so a sandbox VPC cannot
+    reach production, in the order you would carry them out.
+  constraint_flip: >
+    For a flat network where every VPC should reach every other, none of this
+    is needed — the default route table with automatic association and
+    propagation does exactly that in one step. The work here is entirely the
+    price of deliberate segmentation.
+  steps:
+    - id: segments
+      text: "Name the segments and what each may reach"
+      why: >
+        The design decision comes first. Everything below is mechanical once
+        you know that sandbox reaches nothing internal.
+    - id: tables
+      text: "Create a route table per segment"
+      why: >
+        A segment without its own table inherits the default one, which
+        propagates everything — the opposite of segmentation.
+    - id: associate
+      text: "Associate each attachment with its segment's table"
+      why: >
+        Association decides which table an attachment consults for outbound
+        routing. It is half the model.
+    - id: propagate
+      text: "Propagate routes into each table according to the reachability matrix"
+      why: >
+        Propagation decides which routes appear. This is where asymmetry is
+        expressed — shared services reachable by all without reaching all.
+    - id: verify
+      text: "Verify from a sandbox instance that production is unreachable"
+      why: >
+        A segmentation nobody has tested is a diagram. Confirm the denial, not
+        just the connectivity you wanted.
+  explanation: >
+    Association picks the table; propagation fills it. Those two words are the
+    whole model, and getting them the wrong way round is the usual source of
+    surprising reachability.
+  reference:
+    - label: "Transit Gateway route tables"
+      url: "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-route-tables.html"
+  variants: 0
+
+- id: net2-multivalue-13
+  type: mcq
+  module: networking-2
+  domain: resilient
+  concepts: [route53-policy]
+  difficulty: medium
+  stem: >
+    A requirement asks for simple load spreading across several healthy
+    endpoints without provisioning a load balancer. Which Route 53 policy?
+  options:
+    - id: a
+      text: "Multivalue answer routing"
+      correct: true
+      why: >
+        It returns up to eight healthy records at random, with health checking,
+        which is DNS-level load spreading rather than true load balancing.
+    - id: b
+      text: "Weighted routing with equal weights"
+      correct: false
+      why: >
+        Weighted returns one record per query and is designed for proportional
+        splits rather than for returning several healthy answers.
+      constraint_flip: >
+        Equal-weighted routing is right when you want a deliberate proportional
+        split you can later change — shifting from 50/50 to 90/10.
+    - id: c
+      text: "Simple routing with several IP addresses in one record"
+      correct: false
+      why: >
+        Simple routing can return several values and performs no health
+        checking, so a failed endpoint keeps being returned.
+      constraint_flip: >
+        Simple routing with several values is fine when every endpoint is
+        behind something that already health-checks — a load balancer, say.
+    - id: d
+      text: "Latency-based routing"
+      correct: false
+      why: >
+        Latency routing selects a Region by measured performance. It is not a
+        load-spreading mechanism within one.
+      constraint_flip: >
+        Latency routing is right when the endpoints are in different Regions
+        and performance is what should decide.
+  explanation: >
+    Multivalue is the health-checked version of returning several answers. It
+    is not a load balancer — there is no connection awareness — and for simple
+    spreading with failure detection it is enough.
+  reference:
+    - label: "Multivalue answer routing"
+      url: "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/routing-policy-multivalue.html"
+  variants: 2
+
+- id: net2-ttl-failover-14
+  type: mcq
+  module: networking-2
+  domain: resilient
+  concepts: [route53-policy]
+  difficulty: medium
+  stem: >
+    A failover routing policy is configured with health checks, but during a
+    real outage clients kept reaching the failed endpoint for several minutes.
+    Why?
+  options:
+    - id: a
+      text: "Resolvers cached the record for its TTL"
+      correct: true
+      why: >
+        DNS failover cannot be faster than the record's time to live, because
+        resolvers and clients keep using the cached answer until it expires.
+    - id: b
+      text: "Health checks only run every 30 minutes"
+      correct: false
+      why: >
+        Route 53 health checks run every 30 or 10 seconds, not every 30
+        minutes.
+      constraint_flip: >
+        Health check interval genuinely does matter for detection speed — the
+        fast interval halves it, at a higher cost per check.
+    - id: c
+      text: "Failover routing requires a manual promotion step"
+      correct: false
+      why: >
+        Failover is automatic once the health check fails. That is its purpose.
+      constraint_flip: >
+        Manual promotion is what a *read replica* requires — a different
+        mechanism people conflate with DNS failover.
+    - id: d
+      text: "The secondary record was unhealthy as well"
+      correct: false
+      why: >
+        Then clients would receive no answer, not the failed primary.
+      constraint_flip: >
+        Both records unhealthy is worth checking, and Route 53 then returns
+        all records rather than none — a behaviour worth knowing.
+  explanation: >
+    Lower the TTL before you need to fail over, not during. A 300-second TTL
+    means up to five minutes of clients still reaching a dead endpoint, however
+    quickly the health check noticed.
+  reference:
+    - label: "Route 53 DNS failover"
+      url: "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/dns-failover.html"
+  variants: 2
+
+- id: net2-inspection-15
+  type: mcq
+  module: networking-2
+  domain: secure
+  concepts: [transit-gateway, gwlb, route-table]
+  difficulty: hard
+  stem: >
+    Module 3 established that routing cannot force traffic between two subnets
+    in the same VPC through an inspection appliance. Why does it work between
+    VPCs attached to a Transit Gateway?
+  options:
+    - id: a
+      text: "There is a VPC boundary to route across; the local route only wins inside a VPC"
+      correct: true
+      why: >
+        The local route is unbeatable within the VPC CIDR. Traffic leaving to
+        another VPC follows the route table to the Transit Gateway, which can
+        send it to an inspection VPC first.
+    - id: b
+      text: "Transit Gateway inspects traffic natively"
+      correct: false
+      why: >
+        Transit Gateway routes. Inspection is done by appliances behind a
+        Gateway Load Balancer in a separate VPC.
+      constraint_flip: >
+        Native inspection is what AWS Network Firewall provides — a managed
+        alternative to running third-party appliances yourself.
+    - id: c
+      text: "Because peering is not transitive and Transit Gateway is"
+      correct: false
+      why: >
+        Transitivity explains reachability between spokes, not why an appliance
+        can be inserted into the path.
+      constraint_flip: >
+        Transitivity is the right explanation for why a hub VPC built from
+        peering cannot forward traffic at all — a related and separate point.
+    - id: d
+      text: "Security groups can be applied to Transit Gateway attachments"
+      correct: false
+      why: >
+        Transit Gateway attachments have no security groups. Filtering there is
+        done with route tables.
+      constraint_flip: >
+        Security groups do apply to the *endpoints* in an inspection VPC — the
+        Gateway Load Balancer endpoints and the appliances behind them.
+  explanation: >
+    The local route is the reason inspection is impossible inside a VPC and
+    possible between them. It is the same rule producing opposite outcomes on
+    either side of a boundary.
+  reference:
+    - label: "Centralised inspection with Transit Gateway"
+      url: "https://docs.aws.amazon.com/vpc/latest/tgw/tgw-best-design-practices.html"
+  variants: 2
+
+- id: net2-endpoint-type-16
+  type: fill
+  module: networking-2
+  domain: cost
+  concepts: [gateway-endpoint, interface-endpoint]
+  difficulty: easy
+  stem: >
+    Which two AWS services are reachable through a free gateway VPC endpoint
+    rather than a billed interface endpoint? Name either one.
+  unit: service
+  constraint_flip: >
+    If the requirement is that an *on-premises* network reaches the service
+    privately, the answer flips entirely: gateway endpoints cannot be used from
+    outside the VPC, so even for S3 you would need an interface endpoint,
+    hourly charge included.
+  answer:
+    accept: ["s3", "amazon s3", "dynamodb", "amazon dynamodb"]
+    placeholder: "a service name"
+    nearMisses:
+      - value: "ecr"
+        why: >
+          ECR is reached through interface endpoints, which are billed hourly.
+          Only S3 and DynamoDB have gateway endpoints.
+        constraint_flip: >
+          ECR interface endpoints are still usually worth their cost, because
+          they remove large image pulls from NAT gateway processing.
+      - value: "kms"
+        why: >
+          KMS uses an interface endpoint. The free gateway type is limited to
+          S3 and DynamoDB.
+  explanation: >
+    S3 and DynamoDB. Gateway endpoints are free and work by adding a prefix
+    list route, which is why adding one is nearly always worth doing.
+  reference:
+    - label: "Gateway endpoints"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html"
+  variants: 2
+
+- id: net2-review-17
+  type: multi
+  module: networking-2
+  domain: secure
+  concepts: [transit-gateway, privatelink, dns-resolution, gateway-endpoint]
+  difficulty: medium
+  stem: >
+    Select the TWO findings most worth raising in a multi-VPC network review.
+  options:
+    - id: a
+      text: "Segmentation depends on a peering connection not having been created"
+      correct: true
+      why: >
+        Absence of a connection is not a control. Anyone with permission can
+        add one, and nothing about the design prevents it.
+    - id: b
+      text: "A partner has a peering connection in order to call one internal API"
+      correct: true
+      why: >
+        That grants network reachability to everything the route tables permit,
+        where PrivateLink would expose exactly one service on one port.
+    - id: c
+      text: "Two VPCs are connected by peering rather than a Transit Gateway"
+      correct: false
+      why: >
+        For two VPCs, peering is cheaper and adds no hop. That is the correct
+        choice, not a finding.
+      constraint_flip: >
+        This becomes a genuine finding once the estate is growing towards four
+        or five VPCs, where the mesh starts compounding.
+    - id: d
+      text: "Each VPC has its own NAT gateway rather than a centralised egress VPC"
+      correct: false
+      why: >
+        Per-VPC NAT has a smaller blast radius and avoids Transit Gateway
+        per-GB charges. It is a reasonable design at small scale.
+      constraint_flip: >
+        Centralising becomes the right recommendation at a dozen or more VPCs,
+        or where egress must be inspected in one place.
+    - id: e
+      text: "Route 53 uses alias records rather than CNAMEs for load balancers"
+      correct: false
+      why: >
+        Alias records are free and work at the zone apex. That is the
+        recommended choice.
+      constraint_flip: >
+        A CNAME is the right and only option when pointing at a hostname
+        outside AWS, where alias is unavailable.
+  explanation: >
+    The two findings share a shape: a boundary that exists by accident rather
+    than by enforcement. That is what a network review is for.
+  reference:
+    - label: "AWS PrivateLink"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/what-is-privatelink.html"
+  variants: 2
+
+- id: net2-overlap-18
+  type: mcq
+  module: networking-2
+  domain: resilient
+  concepts: [vpc-peering, privatelink, transit-gateway]
+  difficulty: medium
+  stem: >
+    Two VPCs have overlapping CIDR blocks and must exchange data. Which option
+    works without re-addressing either?
+  options:
+    - id: a
+      text: "PrivateLink, because it exposes a service rather than routing between networks"
+      correct: true
+      why: >
+        There is no route between the two VPCs at all — the consumer gets an
+        ENI in their own subnet — so overlapping address space is irrelevant.
+    - id: b
+      text: "VPC peering with more specific routes"
+      correct: false
+      why: >
+        Peering refuses to establish when CIDRs overlap. There is no route table
+        workaround.
+      constraint_flip: >
+        More specific routes are exactly the right tool when the ranges are
+        merely adjacent or nested but distinct.
+    - id: c
+      text: "Transit Gateway, which handles overlapping ranges"
+      correct: false
+      why: >
+        Transit Gateway is a router and has the same restriction. It cannot
+        disambiguate two identical destinations.
+      constraint_flip: >
+        Transit Gateway is right the moment the overlap is resolved and there
+        are several VPCs to connect.
+    - id: d
+      text: "A Site-to-Site VPN between the two VPCs"
+      correct: false
+      why: >
+        A VPN still routes on IP addresses, so the ambiguity remains.
+      constraint_flip: >
+        A VPN with NAT on one side genuinely can bridge overlapping networks —
+        a real pattern for short-lived migrations, at the cost of running the
+        NAT device.
+  explanation: >
+    Overlapping CIDRs block every routed option. PrivateLink is the exception
+    because it shares a service rather than a network, which is also why it is
+    the right answer for exposing something to a party you do not control.
+  reference:
+    - label: "AWS PrivateLink"
+      url: "https://docs.aws.amazon.com/vpc/latest/privatelink/what-is-privatelink.html"
+  variants: 2

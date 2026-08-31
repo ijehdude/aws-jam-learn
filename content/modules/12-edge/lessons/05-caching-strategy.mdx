@@ -1,0 +1,112 @@
+---
+slug: caching-strategy
+title: Cache keys and hit rates
+summary: The cache key decides everything, and most low hit rates are one forwarded header away from being fixed.
+estimatedMinutes: 11
+concepts: [cache-key, cache-behaviour, cloudfront, edge-compute]
+---
+
+Two distributions serving identical content can have a 3% hit rate and a 94% hit rate. The difference is the cache key.
+
+## What the key is made of
+
+Every forwarded header, cookie and query string becomes part of the key. Each distinct combination is a separate cached object.
+
+Forward `User-Agent` and you get a cache entry per browser version — thousands of them, each populated by exactly one user, each expiring before a second user arrives.
+
+<Snippet
+  lang="text"
+  filename="key-arithmetic.txt"
+  code={`Forwarding nothing
+  key = /products/42                          → 1 entry
+
+Forwarding Accept-Language (5 values in use)
+  key = /products/42 + en-GB                  → 5 entries
+
+...plus User-Agent (thousands of distinct strings)
+  key = /products/42 + en-GB + Mozilla/5.0…   → thousands of entries
+
+...plus a session cookie (one per user)
+  key = /products/42 + en-GB + UA + session   → one per user, forever
+
+Each step multiplies. The last one guarantees a 0% hit rate, because
+every key is populated once and never requested again.`}
+/>
+
+## The rule
+
+**Forward nothing by default. Add each value only with a reason, stated out loud.**
+
+The reason has to be "the response differs when this changes". `Accept-Language` on a localised site, yes. `Accept: image/webp` when serving different image formats, yes. A session cookie on a public product page, no — even if the application sends one.
+
+<Compare
+  columns={['Value', 'Forward it when', 'Cost if you do']}
+  rows={[
+    { label: 'Session cookie', values: ['The response is genuinely personalised', 'One entry per user — no caching at all'] },
+    { label: 'User-Agent', values: ['You serve different markup per device class', 'Thousands of entries; use CloudFront-Is-Mobile-Viewer instead'] },
+    { label: 'Accept-Language', values: ['The site is localised', 'One entry per language — usually fine'] },
+    { label: 'Tracking query parameters', values: ['Never', 'One entry per campaign link'] },
+    { label: 'Authorization', values: ['The response is per-user', 'No caching, correctly'] },
+  ]}
+  chooseWhen={[
+    'The response body actually changes when the value changes.',
+    'If you cannot say how the response differs, do not forward it.',
+  ]}
+/>
+
+<Callout type="gotcha">
+CloudFront provides normalised headers — `CloudFront-Is-Mobile-Viewer`, `CloudFront-Viewer-Country` — with a handful of values instead of thousands. Forwarding those instead of the raw header keeps device or country variation while keeping the cache small.
+</Callout>
+
+## Normalising the key at the edge
+
+A CloudFront Function can rewrite the request before the cache is consulted — stripping tracking parameters, sorting the remainder, lowercasing the path.
+
+<Snippet
+  lang="javascript"
+  filename="normalise-key.js"
+  code={`function handler(event) {
+  var request = event.request;
+  var qs = request.querystring;
+
+  // Tracking parameters change the URL and never change the response.
+  // Each one otherwise creates a separate cache entry for the same bytes.
+  ['utm_source', 'utm_medium', 'utm_campaign', 'fbclid', 'gclid']
+    .forEach(function (key) { delete qs[key]; });
+
+  // ?b=2&a=1 and ?a=1&b=2 are the same request. Without sorting they
+  // are two cache entries.
+  var sorted = {};
+  Object.keys(qs).sort().forEach(function (key) { sorted[key] = qs[key]; });
+  request.querystring = sorted;
+
+  return request;
+}`}
+/>
+
+On a site with campaign links, this alone can move a hit rate by tens of points — for a function costing a fraction of Lambda@Edge and running in under a millisecond.
+
+## Measuring it
+
+`CacheHitRate` is a CloudFront metric. Below about 80% on largely static content, the cache key is usually the reason.
+
+The other lever is **origin shield**: an additional caching layer in one Region that all edge locations consult before the origin. It converts many edge misses into one origin request, which matters most for content with a long tail and many edge locations.
+
+<Callout type="cost">
+Every cache miss is an origin request and an origin-to-edge transfer. Raising a hit rate from 60% to 90% removes three quarters of the origin load — which frequently means a smaller origin fleet as well as a smaller transfer bill.
+</Callout>
+
+<Decision
+  question="A static marketing site behind CloudFront has a 4% cache hit rate. The distribution forwards all cookies because the site sets an analytics cookie. What do you change?"
+  options={[
+    { id: 'a', text: 'Stop forwarding cookies — the analytics cookie does not change the response' },
+    { id: 'b', text: 'Increase the TTL so objects stay cached longer' },
+    { id: 'c', text: 'Add origin shield to reduce origin requests' },
+  ]}
+  answer="a"
+  reveal="(b) does nothing here: each key has exactly one requester, so a longer TTL keeps an entry nobody will ask for again. (c) reduces origin load without fixing the fragmentation, and you would be paying for a shield layer to serve a cache that cannot hit. (a) is the whole problem — an analytics cookie is unique per visitor, so forwarding it makes every request a unique key. The cookie is read by JavaScript in the browser and never changes the bytes CloudFront serves; stop forwarding it and the hit rate goes to whatever the TTL supports."
+/>
+
+## The decision this enables
+
+You can diagnose a low hit rate in one look at the cache key policy, and you know that "dynamic content" is often a forwarded cookie rather than a property of the content.

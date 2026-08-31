@@ -1,0 +1,104 @@
+---
+slug: caching-and-migration
+title: Caching and migration
+summary: When a cache is the cheapest fix available, the invalidation problem it hands you, and how a database gets to AWS with minimal downtime.
+estimatedMinutes: 12
+concepts: [elasticache, dms, rds, read-replica]
+---
+
+Two practical topics that come up in nearly every real database conversation: making an overloaded database faster without replacing it, and getting an existing one into AWS.
+
+## Caching
+
+ElastiCache puts an in-memory store in front of a database. If the same reads keep arriving, they stop reaching the database at all.
+
+<Compare
+  columns={['ElastiCache for Redis', 'ElastiCache for Memcached']}
+  rows={[
+    { label: 'Data structures', values: ['Strings, hashes, lists, sets, sorted sets, streams', 'Strings only'] },
+    { label: 'Persistence', values: ['Optional snapshots and AOF', 'None'] },
+    { label: 'Replication and failover', values: ['Yes, with Multi-AZ', 'No'] },
+    { label: 'Scaling', values: ['Sharding via cluster mode', 'Horizontal, by adding nodes'] },
+    { label: 'Good for', values: ['Sessions, leaderboards, queues, pub/sub, anything durable-ish', 'A pure, disposable cache'] },
+  ]}
+  chooseWhen={[
+    'Nearly always. Redis does everything Memcached does plus failover and richer types.',
+    'A simple, large, purely disposable cache where multithreaded scaling on one node matters.',
+  ]}
+/>
+
+<Callout type="cost">
+Before adding a read replica, check whether a cache would do. A replica costs roughly as much as the primary and serves every query afresh; a cache costs less and removes repeated queries entirely. If the workload reads the same rows repeatedly, the cache is both cheaper and faster.
+</Callout>
+
+### The two strategies
+
+**Lazy loading** — read from the cache, and on a miss read the database and populate. Only requested data is cached; a cache miss costs an extra round trip; stale data lives until it expires.
+
+**Write-through** — write to the cache whenever you write to the database. The cache is never stale; every write costs more; you cache data that may never be read.
+
+Most systems use lazy loading with a TTL, which bounds staleness without the write cost. The TTL is the honest admission that invalidation is hard.
+
+<Callout type="gotcha">
+A cache introduces a second source of truth. Every cached item now has a window during which it can disagree with the database, and that window is a product decision, not a technical one. "How stale can this be before a user notices or a regulator objects?" is the question that sets the TTL.
+</Callout>
+
+### Cache stampede
+
+When a popular key expires, every concurrent request misses simultaneously and hits the database at once — often harder than if there were no cache at all. Mitigations: jitter the TTLs so keys do not expire together, refresh popular keys before they expire, or have the first miss take a lock while others wait briefly.
+
+## Migration
+
+DMS moves data into AWS, optionally converting the engine on the way.
+
+<Compare
+  columns={['Homogeneous — same engine', 'Heterogeneous — different engine']}
+  rows={[
+    { label: 'Example', values: ['On-prem PostgreSQL → RDS PostgreSQL', 'Oracle → Aurora PostgreSQL'] },
+    { label: 'Schema', values: ['Moves as-is', 'Needs conversion first'] },
+    { label: 'Tooling', values: ['DMS alone', 'Schema Conversion Tool, then DMS'] },
+    { label: 'Effort', values: ['Days', 'Months — the application usually needs changes too'] },
+    { label: 'What bites', values: ['Cutover timing', 'Stored procedures, proprietary SQL, data types'] },
+  ]}
+  chooseWhen={[
+    'You are moving, not modernising. Do this first and change engines later if you still want to.',
+    'A licence cost or a strategic decision justifies the migration project it genuinely is.',
+  ]}
+/>
+
+### Minimising downtime
+
+DMS supports **full load plus change data capture**: it copies the existing data while continuing to replicate changes, so the source stays live. Cutover happens when the replication lag is near zero.
+
+<Snippet
+  lang="text"
+  filename="cutover.txt"
+  code={`1. Full load starts. Source stays live and serving.
+2. CDC captures every change made during the load.
+3. Load completes; CDC catches up until lag ≈ 0.
+4. Validate — DMS data validation compares row counts and checksums.
+5. Brief write freeze on the source (seconds to minutes).
+6. Point the application at the target. Unfreeze.
+7. Keep the source read-only for a rollback window.
+
+The freeze in step 5 is the only real downtime. Steps 1-4 can take weeks.`}
+/>
+
+<Callout type="security">
+Keep the source available and read-only for a rollback window after cutover. A migration that cannot roll back is a deployment with no undo, and the problems usually surface hours later under real traffic rather than during validation.
+</Callout>
+
+<Decision
+  question="A product page reads the same 200 catalogue rows on nearly every request. The database is at 85% CPU. What is the cheapest effective fix?"
+  options={[
+    { id: 'a', text: 'Add a read replica and send catalogue reads to it' },
+    { id: 'b', text: 'Put ElastiCache in front with a TTL on the catalogue rows' },
+    { id: 'c', text: 'Move the catalogue to DynamoDB' },
+  ]}
+  answer="b"
+  reveal="(a) works and costs roughly as much as the primary, and every query still executes — just on a second instance. (c) is a bigger change than the problem justifies, and it means maintaining two databases and the sync between them. (b) fits the evidence exactly: 200 rows read repeatedly is the textbook cache profile, and those reads stop reaching the database entirely rather than being redistributed. The trade you accept is a staleness window, which for a product catalogue is a TTL of a few minutes and nobody notices."
+/>
+
+## The decision this enables
+
+Given a loaded database you can now ask the diagnostic question — **are these the same reads repeatedly, or different reads?** The first is a cache; the second is a replica or a bigger instance.

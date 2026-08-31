@@ -1,0 +1,32 @@
+slug: serverless
+number: 11
+title: "Serverless Architecture"
+frame: >
+  An order is placed. Billing needs to charge the card, the warehouse needs to
+  pick it, analytics needs to count it, and the customer needs an email. Today
+  one function does all four in sequence, so a slow email provider means orders
+  fail. Somebody has suggested "just use a queue", and there are four
+  reasonable things they could mean.
+estimatedMinutes: 90
+objectives:
+  - Choose between a work queue, fan-out, routed events and a replayable stream
+  - Explain why fanning out through a queue is the classic mistake
+  - Design for at-least-once delivery, which makes idempotency mandatory
+  - Place dead-letter queues so a poison message is visible rather than silent
+  - Decide when Step Functions replaces orchestration written inside a function
+domains: [resilient, performant, cost]
+concepts:
+  - event-driven
+  - api-gateway
+  - lambda-pattern
+  - sqs
+  - sqs-fifo
+  - dlq
+  - sns
+  - eventbridge
+  - kinesis
+  - firehose
+  - step-functions
+  - amazon-mq
+  - idempotency
+prerequisites: [fundamentals, compute, monitoring-scaling]

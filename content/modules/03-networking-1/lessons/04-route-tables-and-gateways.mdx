@@ -1,0 +1,101 @@
+---
+slug: route-tables-and-gateways
+title: Route tables and gateways
+summary: How longest-prefix matching picks a target, why the local route is untouchable, and the real difference between an internet gateway and a NAT gateway.
+estimatedMinutes: 14
+concepts: [route-table, main-route-table, igw, nat-gateway, elastic-ip, public-subnet, private-subnet]
+---
+
+Routing in a VPC is deliberately simple. There is no dynamic protocol to reason about inside the VPC, no metrics, no cost. There is a table, and there is longest-prefix match.
+
+<Diagram id="route-table-decision" />
+
+## How a lookup works
+
+For every packet leaving a subnet, the associated route table is searched for the **most specific** matching destination. More specific always wins: a `/24` beats a `/16`, which beats `0.0.0.0/0`.
+
+Two rules do most of the work:
+
+1. **The local route always exists and always wins for in-VPC traffic.** It covers the VPC CIDR, cannot be deleted, and cannot be overridden by a more specific route. You cannot force VPC-internal traffic through an appliance with a route.
+2. **`0.0.0.0/0` is the fallthrough.** Whatever it points at is where everything unrecognised goes. Point it at an internet gateway and the subnet is public. Point it at a NAT gateway and the subnet is private with egress. Leave it out entirely and the subnet is fully isolated.
+
+<Callout type="gotcha">
+Every subnet has exactly one route table. If you never associate one explicitly, the subnet silently uses the VPC's **main route table** — which people forget exists, and then edit, and then wonder why four unrelated subnets changed behaviour. Associate explicitly, always.
+</Callout>
+
+## Internet gateway versus NAT gateway
+
+These are often described as "the way out", which hides the difference that matters.
+
+<Compare
+  columns={['Internet gateway', 'NAT gateway']}
+  rows={[
+    { label: 'Attaches to', values: ['The VPC', 'A specific subnet in a specific AZ'] },
+    { label: 'Translation', values: ['One-to-one, public IP ↔ private IP', 'Many-to-one, source NAT to its Elastic IP'] },
+    { label: 'Inbound connections', values: ['Allowed — this is the door in', 'Impossible — no inbound mapping exists'] },
+    { label: 'Needs a public IP on the instance', values: ['Yes', 'No'] },
+    { label: 'Availability', values: ['Regional and redundant by design', 'Only as available as its AZ'] },
+    { label: 'Cost', values: ['No hourly charge', 'Hourly charge plus per-GB processing'] },
+  ]}
+  chooseWhen={[
+    'Something must be reachable from the internet: a load balancer, a bastion, a public API endpoint.',
+    'Private resources must reach out — patches, package registries, third-party APIs — while staying unreachable.',
+  ]}
+/>
+
+## The outbound path, step by step
+
+<Diagram id="nat-gateway-flow" />
+
+The instance never learns it was translated. The internet never learns the instance exists. That asymmetry is what makes the pattern safe.
+
+<Callout type="cost">
+A NAT gateway bills per hour **and** per gigabyte processed. Three AZs means three NAT gateways, and pulling large container images through them on every deploy is a line item people notice. In a later module you will meet VPC endpoints, which take S3, ECR and friends off the NAT path entirely.
+</Callout>
+
+## The availability trap
+
+One NAT gateway serving all three private subnets is a single point of failure. If its AZ goes down, the private subnets in the *other* two zones lose outbound access — their route tables still point at a gateway that is gone.
+
+The fix is one NAT gateway per AZ, with each zone's private route table pointing at its own. It costs more and it works.
+
+<Snippet
+  lang="yaml"
+  filename="nat-per-az.yaml"
+  code={`# One NAT per AZ, each private route table pointing at its own.
+NatGatewayA:
+  Type: AWS::EC2::NatGateway
+  Properties:
+    AllocationId: !GetAtt EipA.AllocationId
+    SubnetId: !Ref PublicSubnetA          # NAT lives in the PUBLIC subnet
+
+PrivateRouteTableA:
+  Type: AWS::EC2::RouteTable
+  Properties: { VpcId: !Ref Vpc }
+
+PrivateDefaultRouteA:
+  Type: AWS::EC2::Route
+  Properties:
+    RouteTableId: !Ref PrivateRouteTableA
+    DestinationCidrBlock: 0.0.0.0/0
+    NatGatewayId: !Ref NatGatewayA        # zone-local, not shared`}
+/>
+
+<Callout type="gotcha">
+A NAT gateway goes in a **public** subnet. Putting it in a private subnet is a classic self-inflicted outage: it has no route to the internet gateway, so it cannot forward anything, and the failure looks like a mysterious timeout rather than a misconfiguration.
+</Callout>
+
+<Decision
+  question="A private subnet's instances cannot reach the package repository. The route table has 10.0.0.0/16 → local and 0.0.0.0/0 → nat-0a1b. The NAT gateway is healthy. What do you check next?"
+  options={[
+    { id: 'a', text: 'Which subnet the NAT gateway is in' },
+    { id: 'b', text: 'Whether the instances have public IP addresses' },
+    { id: 'c', text: 'Whether the VPC has more than one CIDR block' },
+  ]}
+  answer="a"
+  reveal="Instances behind a NAT gateway must not have public IPs, so (b) is backwards. (c) is unrelated — additional CIDRs do not affect this path. (a) is the live suspect: a 'healthy' NAT gateway sitting in a private subnet has no 0.0.0.0/0 route to an internet gateway itself, so it accepts the traffic and drops it. Check the NAT's own subnet and that subnet's route table."
+/>
+
+## The decision this enables
+
+Given a route table and a subnet, you can now answer the two questions that decide everything downstream: **can this subnet reach out, and can anything reach in?** Both answers live in a single row of a single table.

@@ -1,0 +1,21 @@
+slug: orientation
+number: 0
+title: "Orientation & Course Map"
+frame: >
+  You are about to spend somewhere between twenty and sixty hours on this. The
+  fastest way to waste that time is to read all of it in order, agree with
+  everything, and then discover at the exam or the whiteboard that agreeing is
+  not the same as being able to decide.
+estimatedMinutes: 25
+objectives:
+  - Use the five-beat loop deliberately rather than reading passively
+  - Decide where to start, and take the placement diagnostic if it would save time
+  - Read the constraint-flip on a wrong answer as the point rather than as extra text
+  - Set a review cadence you will actually keep
+domains: [resilient, secure, performant, cost]
+concepts:
+  - well-architected
+  - shared-responsibility
+  - availability-zone
+  - region
+prerequisites: []

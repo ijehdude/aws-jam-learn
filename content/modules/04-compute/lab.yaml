@@ -1,0 +1,259 @@
+module: compute
+title: "Right-size a workload"
+intro: >
+  A fleet costing $31,000 a month at 8% average CPU. You will read the
+  utilisation data, decide what to turn off, what to resize, what to move, and
+  only then what to commit to. The order is the point — every step you take out
+  of sequence costs you the saving from the ones before it.
+estimatedMinutes: 22
+
+steps:
+  - id: brief
+    kind: instruction
+    title: What you are looking at
+    body: >
+      Forty m5.2xlarge instances across production and non-production. Average
+      CPU 8%, p95 CPU 22%. Memory is not being collected. Twelve of the forty
+      are non-production and run 24 hours a day. Finance wants a three-year
+      commitment signed this week.
+    expected: >
+      Five steps, in order: turn off, right-size, modernise, re-platform,
+      commit. The commitment comes last, and pushing back on the deadline is
+      part of the job.
+
+  - id: first-move
+    kind: choice
+    title: What do you do first?
+    body: >
+      Finance is asking for the commitment now. What is the first action that
+      actually reduces the bill?
+    options:
+      - id: a
+        text: "Schedule the twelve non-production instances off outside working hours"
+        correct: true
+        correction: >
+          Right. Twelve instances running 24/7 that are needed roughly 12 hours
+          a day, 5 days a week — that is about 65% off those instances, it takes
+          an afternoon, and it needs no capacity analysis at all. Free saving
+          first, and it shrinks the number you eventually commit to.
+      - id: b
+        text: "Buy the three-year Compute Savings Plan finance is asking for"
+        correct: false
+        correction: >
+          This is the expensive mistake the whole lab exists to prevent. At 8%
+          average CPU the fleet is several times larger than it needs to be, and
+          committing now locks that over-provisioning in for three years.
+      - id: c
+        text: "Resize every instance down two sizes"
+        correct: false
+        correction: >
+          Right direction, wrong first step, and too blunt. Some of those
+          instances are non-production and should be off entirely, and p95 CPU
+          of 22% does not tell you about memory — which you are not collecting.
+      - id: d
+        text: "Move the whole fleet to Graviton"
+        correct: false
+        correction: >
+          A genuinely good change worth about 20%, and it applies to a fleet
+          that is still too large. Modernise after right-sizing, so you are
+          converting fewer instances.
+
+  - id: missing-metric
+    kind: inspect
+    title: What the metrics do not say
+    body: >
+      Here is what CloudWatch reports for a representative instance over the
+      last fortnight. Read it before deciding on a size.
+    artifact:
+      lang: json
+      content: |
+        {
+          "InstanceId": "i-0a1b2c3d4e5f",
+          "InstanceType": "m5.2xlarge",
+          "Specs": { "vCPU": 8, "MemoryGiB": 32 },
+          "MetricsAvailable": [
+            "CPUUtilization",
+            "NetworkIn", "NetworkOut",
+            "EBSReadOps", "EBSWriteOps",
+            "StatusCheckFailed"
+          ],
+          "CPUUtilization": { "Average": 8.1, "p95": 22.4, "Maximum": 71.0 },
+          "NetworkOut":     { "Average": "42 Mbps", "p95": "180 Mbps" },
+          "EBSWriteOps":    { "Average": 340, "p95": 2900 }
+        }
+    question: >
+      What is missing from this data that you need before shrinking the
+      instance?
+    options:
+      - id: a
+        text: "Memory utilisation — it is not an EC2 default metric and needs the CloudWatch agent"
+        correct: true
+        correction: >
+          Exactly. EC2 publishes CPU, network and EBS metrics from the
+          hypervisor, which cannot see inside the guest. Memory and disk usage
+          require the CloudWatch agent. A fleet right-sized on CPU alone has
+          been sized on half the evidence — and memory is the half that causes
+          the outage when you shrink.
+      - id: b
+        text: "Nothing — CPU p95 of 22% is enough to justify halving the instance size"
+        correct: false
+        correction: >
+          It is enough to justify *investigating*. If the application holds a
+          20 GB working set, halving to an m5.xlarge with 16 GB will start
+          swapping or OOM-killing, and CPU will look fine right up until it does.
+      - id: c
+        text: "Disk IOPS — EBSWriteOps is not a real metric"
+        correct: false
+        correction: >
+          EBSWriteOps is real and present in the data. Worth noting though: EBS
+          throughput scales with instance size, so a smaller instance gets less
+          of it — which is a second reason to shrink in steps.
+      - id: d
+        text: "Cost per instance — you cannot right-size without knowing the price"
+        correct: false
+        correction: >
+          Useful context and not a blocker. The technical question is what the
+          workload needs; the price only ranks which changes to do first.
+
+  - id: resize-choice
+    kind: choice
+    title: Choose the new size
+    body: >
+      You have now collected memory metrics. The instance uses 22% CPU at p95
+      and 11 GB of its 32 GB memory at p95. It is currently an m5.2xlarge
+      (8 vCPU, 32 GB). What do you move it to?
+    options:
+      - id: a
+        text: "m7g.large (2 vCPU, 8 GB) — no, that is too small on memory"
+        correct: false
+        correction: >
+          Correct instinct on the family and generation, and 8 GB does not hold
+          an 11 GB p95 working set. This is exactly the failure that happens
+          when you size on CPU alone.
+      - id: b
+        text: "m7g.xlarge (4 vCPU, 16 GB)"
+        correct: true
+        correction: >
+          Right. Half the vCPUs still leaves headroom over a 22% p95 CPU, 16 GB
+          comfortably covers an 11 GB working set, and moving m5 to m7g picks up
+          a newer generation and Graviton at the same time. Shrink one step,
+          verify, then consider another.
+      - id: c
+        text: "m5.xlarge (4 vCPU, 16 GB)"
+        correct: false
+        correction: >
+          The right size and it leaves the generation and architecture saving on
+          the table. If you are rolling the fleet anyway, roll it to m7g and take
+          both.
+      - id: d
+        text: "c7g.2xlarge (8 vCPU, 16 GB)"
+        correct: false
+        correction: >
+          Compute-optimised keeps all eight vCPUs for a workload using 22% of
+          them. You would be paying for the resource that is least constrained.
+
+  - id: purchase-mix
+    kind: choice
+    title: Now the commitment
+    body: >
+      After right-sizing and scheduling, the fleet is 18 instances in
+      production running continuously, plus a nightly batch job on 10 instances
+      for four hours that can restart from a checkpoint. What do you buy?
+    options:
+      - id: a
+        text: "A Compute Savings Plan sized to the 18 continuous instances, and run the batch on Spot"
+        correct: true
+        correction: >
+          Right on both halves. Commit to the trough — the 18 that run around
+          the clock — and use a Compute plan so a future move to Fargate or
+          another family keeps the discount. The batch job explicitly tolerates
+          interruption, which is the only thing Spot asks of you; diversify
+          across instance types and zones so one pool reclamation degrades
+          throughput instead of stopping the job.
+      - id: b
+        text: "A Compute Savings Plan sized to all 28 instances"
+        correct: false
+        correction: >
+          The ten batch instances exist four hours a day. Committing to them
+          means paying for the other twenty hours, every day, for the term.
+          Commit to the trough, not the peak.
+      - id: c
+        text: "Standard Reserved Instances for all 18 production instances"
+        correct: false
+        correction: >
+          A similar discount, locked to a family and Region. You have just moved
+          to Graviton and may move again — a Compute Savings Plan follows you,
+          an RI does not.
+      - id: d
+        text: "Nothing — keep everything On-Demand for maximum flexibility"
+        correct: false
+        correction: >
+          Eighteen instances running continuously for the foreseeable future is
+          exactly the shape a commitment is for. Flexibility you never use is
+          just a higher bill.
+
+  - id: takeaway
+    kind: takeaway
+    title: What the order bought you
+    body: >
+      Turning off non-production, right-sizing on real evidence, moving to
+      Graviton, putting batch on Spot, then committing to what was left. Doing
+      the commitment first would have locked in a fleet three times too large.
+      Below is the launch template the resized fleet uses — note the metadata
+      options and the mixed-instances policy.
+    snippet:
+      lang: yaml
+      filename: right-sized-fleet.yaml
+      content: |
+        LaunchTemplate:
+          Type: AWS::EC2::LaunchTemplate
+          Properties:
+            LaunchTemplateData:
+              InstanceType: m7g.xlarge      # sized on CPU *and* memory p95
+              ImageId: !Ref GravitonAmi     # ARM build, baked dependencies
+              IamInstanceProfile: { Arn: !GetAtt AppInstanceProfile.Arn }
+              MetadataOptions:
+                HttpTokens: required        # IMDSv2: closes SSRF credential theft
+                HttpPutResponseHopLimit: 1  # a container cannot reach the host role
+              Monitoring: { Enabled: true } # detailed metrics — pays for itself
+              BlockDeviceMappings:
+                - DeviceName: /dev/xvda
+                  Ebs: { VolumeType: gp3, Encrypted: true }
+
+        # Production: steady, covered by the Savings Plan.
+        ProductionGroup:
+          Type: AWS::AutoScaling::AutoScalingGroup
+          Properties:
+            MinSize: 18
+            MaxSize: 40
+            VPCZoneIdentifier: [!Ref AppSubnetA, !Ref AppSubnetB, !Ref AppSubnetC]
+            MixedInstancesPolicy:
+              InstancesDistribution:
+                # The committed baseline stays On-Demand; growth above it
+                # rides Spot, so a reclamation degrades rather than removes.
+                OnDemandBaseCapacity: 18
+                OnDemandPercentageAboveBaseCapacity: 0
+                SpotAllocationStrategy: price-capacity-optimized
+              LaunchTemplate:
+                LaunchTemplateSpecification:
+                  LaunchTemplateId: !Ref LaunchTemplate
+                  Version: !GetAtt LaunchTemplate.LatestVersionNumber
+                # Diversity across pools is the reliability control for Spot.
+                Overrides:
+                  - InstanceType: m7g.xlarge
+                  - InstanceType: m6g.xlarge
+                  - InstanceType: m7i.xlarge
+
+        # Non-production: off outside working hours. ~65% saved for an afternoon's work.
+        NonProdScaleDown:
+          Type: AWS::AutoScaling::ScheduledAction
+          Properties:
+            AutoScalingGroupName: !Ref NonProdGroup
+            Recurrence: '0 19 * * MON-FRI'
+            DesiredCapacity: 0
+        NonProdScaleUp:
+          Type: AWS::AutoScaling::ScheduledAction
+          Properties:
+            AutoScalingGroupName: !Ref NonProdGroup
+            Recurrence: '0 7 * * MON-FRI'
+            DesiredCapacity: 4

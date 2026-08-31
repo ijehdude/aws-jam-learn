@@ -1,0 +1,594 @@
+# Concept registry (PRD §8 lint rule 2). Every `concepts:` tag in a module,
+# lesson or item must resolve to an id in here.
+concepts:
+  - id: cidr
+    label: CIDR notation
+    blurb: Prefix-length addressing — how /16 and /24 describe a block's size and where it starts.
+    service: amazon-vpc
+  - id: address-planning
+    label: Address planning
+    blurb: Choosing non-overlapping ranges that survive peering, VPN and future growth.
+    service: amazon-vpc
+  - id: vpc
+    label: VPC
+    blurb: A logically isolated virtual network you define inside one Region.
+    service: amazon-vpc
+  - id: vpc-quota
+    label: VPC quotas
+    blurb: The soft and hard limits — VPCs per Region, subnets per VPC, routes per table, CIDRs per VPC.
+    service: amazon-vpc
+  - id: secondary-cidr
+    label: Secondary CIDR blocks
+    blurb: Extending a VPC's address space after creation, and the constraints on doing so.
+    service: amazon-vpc
+  - id: subnet
+    label: Subnet
+    blurb: A slice of the VPC CIDR pinned to exactly one Availability Zone.
+    service: amazon-vpc
+  - id: availability-zone
+    label: Availability Zone
+    blurb: An isolated group of data centres within a Region; the unit of fault isolation.
+  - id: reserved-addresses
+    label: Reserved subnet addresses
+    blurb: The five addresses AWS takes from every subnet, and why /28 is the practical floor.
+    service: amazon-vpc
+  - id: public-subnet
+    label: Public subnet
+    blurb: A subnet whose route table sends 0.0.0.0/0 to an internet gateway.
+    service: amazon-vpc
+  - id: private-subnet
+    label: Private subnet
+    blurb: A subnet with no route to an internet gateway, reachable only from inside the network.
+    service: amazon-vpc
+  - id: route-table
+    label: Route table
+    blurb: The longest-prefix-match destination lookup applied to traffic leaving a subnet.
+    service: amazon-vpc
+  - id: main-route-table
+    label: Main route table
+    blurb: The implicit table every subnet inherits until you associate it with another.
+    service: amazon-vpc
+  - id: igw
+    label: Internet gateway
+    blurb: The horizontally scaled VPC attachment that performs one-to-one public NAT.
+    service: amazon-vpc
+  - id: nat-gateway
+    label: NAT gateway
+    blurb: Managed source NAT that lets private subnets reach out without becoming reachable.
+    service: amazon-vpc
+  - id: elastic-ip
+    label: Elastic IP address
+    blurb: A static public IPv4 address you allocate and attach; billed when idle.
+    service: amazon-vpc
+  - id: security-group
+    label: Security group
+    blurb: A stateful, allow-only firewall attached to an elastic network interface.
+    service: amazon-vpc
+  - id: nacl
+    label: Network ACL
+    blurb: A stateless, numbered, allow-and-deny filter applied at the subnet boundary.
+    service: amazon-vpc
+  - id: sg-referencing
+    label: Security group referencing
+    blurb: Naming a security group as the source of a rule so tiers authorise each other, not IP ranges.
+    service: amazon-vpc
+  - id: ephemeral-ports
+    label: Ephemeral ports
+    blurb: The high-numbered return ports a stateless filter must allow explicitly.
+  - id: multi-tier-vpc
+    label: Multi-tier VPC design
+    blurb: Web, application and data tiers separated across subnets, AZs and security groups.
+    service: amazon-vpc
+
+  # ── module 1 · Architecting Fundamentals Review ──────────────────────
+  - id: region
+    label: Region
+    blurb: A named geographic area containing multiple isolated Availability Zones; the unit you choose for latency, cost and data residency.
+  - id: global-infrastructure
+    label: AWS global infrastructure
+    blurb: Regions, Availability Zones, Local Zones, Wavelength Zones and edge locations, and which problem each one solves.
+  - id: edge-location
+    label: Edge location
+    blurb: A point of presence that terminates connections close to users, for caching and for entering the AWS backbone early.
+  - id: local-zone
+    label: Local Zone
+    blurb: An extension of a Region placed near a metropolitan area, for single-digit-millisecond latency to local users.
+  - id: shared-responsibility
+    label: Shared responsibility model
+    blurb: AWS secures the cloud; you secure what you put in it. Where the line falls depends on how managed the service is.
+  - id: infrastructure-model
+    label: Infrastructure models
+    blurb: On-premises, hybrid and cloud-native, and the operational burden each one leaves with you.
+  - id: api-surface
+    label: The AWS API surface
+    blurb: Console, CLI, SDK and infrastructure-as-code are four front doors to the same API — the choice is about repeatability.
+  - id: iac
+    label: Infrastructure as code
+    blurb: Describing infrastructure as a versioned artifact so an environment can be rebuilt rather than remembered.
+  - id: well-architected
+    label: Well-Architected Framework
+    blurb: Six pillars that turn "is this a good design?" into a set of answerable questions.
+  - id: pillar-operational-excellence
+    label: Operational excellence
+    blurb: Running and monitoring systems to deliver business value, and improving the process that does it.
+  - id: pillar-security
+    label: Security pillar
+    blurb: Protecting data, systems and assets, with least privilege and traceability as defaults.
+  - id: pillar-reliability
+    label: Reliability pillar
+    blurb: Recovering from failure automatically and scaling to meet demand without manual intervention.
+  - id: pillar-performance
+    label: Performance efficiency
+    blurb: Using the right resource for the job, and re-evaluating as the workload and the service catalogue change.
+  - id: pillar-cost
+    label: Cost optimisation
+    blurb: Paying the lowest price for a required outcome, and being able to attribute spend to the thing that caused it.
+  - id: pillar-sustainability
+    label: Sustainability pillar
+    blurb: Reducing the energy and resources a workload consumes for the same result.
+  - id: service-scope
+    label: Service scope
+    blurb: Whether a service is global, Regional or zonal — which decides what fails when a zone or Region does.
+  - id: service-quota
+    label: Service quotas
+    blurb: The soft and hard limits every account carries, and the difference between raising one and designing around it.
+
+  # ── module 2 · Account Security ───────────────────────────────────────
+  - id: iam-principal
+    label: IAM principal
+    blurb: The entity making a request — a user, a role session, or an AWS service acting on your behalf.
+    service: aws-iam
+  - id: iam-role
+    label: IAM role
+    blurb: A set of permissions with no long-lived credentials, assumed temporarily by whoever the trust policy allows.
+    service: aws-iam
+  - id: identity-policy
+    label: Identity-based policy
+    blurb: Permissions attached to a user, group or role — "what may this principal do?".
+    service: aws-iam
+  - id: resource-policy
+    label: Resource-based policy
+    blurb: Permissions attached to the resource itself — "who may act on this thing?" — and the only kind that names a principal.
+    service: aws-iam
+  - id: policy-evaluation
+    label: Policy evaluation logic
+    blurb: Explicit deny, then SCP, then resource policy, then identity policy — and the default deny underneath it all.
+    service: aws-iam
+  - id: trust-policy
+    label: Trust policy
+    blurb: The resource policy on a role that decides who is allowed to assume it.
+    service: aws-iam
+  - id: sts-assume-role
+    label: AssumeRole
+    blurb: Exchanging one identity for temporary credentials belonging to a role, including across accounts.
+    service: aws-iam
+  - id: federation
+    label: Federation
+    blurb: Bringing identities from an external provider — SAML or OIDC — into AWS without creating IAM users.
+    service: aws-iam
+  - id: identity-center
+    label: IAM Identity Center
+    blurb: Central workforce sign-in across every account in an organisation, with permission sets instead of per-account users.
+  - id: organizations
+    label: AWS Organizations
+    blurb: A hierarchy of accounts with consolidated billing and a place to apply guardrails across all of them.
+  - id: scp
+    label: Service control policy
+    blurb: An organisation-wide ceiling on what an account may do. It never grants; it only limits.
+  - id: permission-boundary
+    label: Permissions boundary
+    blurb: A ceiling attached to a principal, used to let teams create roles without letting them escalate.
+    service: aws-iam
+  - id: least-privilege
+    label: Least privilege
+    blurb: Granting the permissions a task needs and no more, then narrowing as usage data arrives.
+  - id: policy-condition
+    label: Policy conditions
+    blurb: The clause that turns a broad permission into a specific one — source IP, MFA, tags, time.
+    service: aws-iam
+  - id: mfa
+    label: Multi-factor authentication
+    blurb: A second factor on sign-in and, through conditions, on individual privileged actions.
+  - id: access-key
+    label: Access keys
+    blurb: Long-lived credentials for programmatic access, and the thing roles exist to stop you needing.
+    service: aws-iam
+
+  # ── module 4 · Compute ────────────────────────────────────────────────
+  - id: ec2-family
+    label: EC2 instance families
+    blurb: General purpose, compute, memory, storage and accelerated — the family encodes the ratio you are buying.
+    service: amazon-ec2
+  - id: instance-sizing
+    label: Right-sizing
+    blurb: Matching instance size to observed utilisation rather than to the last instance somebody chose.
+    service: amazon-ec2
+  - id: burstable
+    label: Burstable instances
+    blurb: T-family instances that accrue CPU credits when idle and throttle when they run out.
+    service: amazon-ec2
+  - id: on-demand
+    label: On-Demand
+    blurb: Pay per second with no commitment — the baseline every other purchase option is discounted against.
+    service: amazon-ec2
+  - id: reserved-instance
+    label: Reserved Instances
+    blurb: A one- or three-year commitment to a specific configuration in exchange for a large discount.
+    service: amazon-ec2
+  - id: savings-plan
+    label: Savings Plans
+    blurb: A commitment to an hourly spend rather than to a configuration, so the discount survives an instance change.
+  - id: spot
+    label: Spot Instances
+    blurb: Spare capacity at a deep discount, reclaimable at two minutes' notice.
+    service: amazon-ec2
+  - id: placement-group
+    label: Placement groups
+    blurb: Cluster, spread and partition — telling AWS how close together or far apart your instances should sit.
+    service: amazon-ec2
+  - id: ami
+    label: Amazon Machine Image
+    blurb: The template an instance launches from, and the seam between baked and configured-at-boot.
+    service: amazon-ec2
+  - id: user-data
+    label: User data
+    blurb: A script run at first boot — convenient, and slower and less repeatable than baking an image.
+    service: amazon-ec2
+  - id: lambda
+    label: AWS Lambda
+    blurb: Run a function per event with no server to manage, billed per millisecond of execution.
+    service: aws-lambda
+  - id: fargate
+    label: AWS Fargate
+    blurb: Containers without managing the instances underneath them, billed for the vCPU and memory you request.
+  - id: compute-decision
+    label: Choosing a compute model
+    blurb: "The trade-off between EC2, containers and functions: control, startup latency, runtime ceiling and operational load."
+
+  # ── module 5 · Storage ────────────────────────────────────────────────
+  - id: ebs-volume-type
+    label: EBS volume types
+    blurb: gp3, io2, st1 and sc1 — the choice is between IOPS, throughput and cost per gigabyte.
+    service: amazon-ebs
+  - id: iops
+    label: IOPS and throughput
+    blurb: Operations per second versus megabytes per second, and which one your workload is actually limited by.
+  - id: instance-store
+    label: Instance store
+    blurb: Physically attached storage that is fast, free with the instance, and gone the moment it stops.
+    service: amazon-ec2
+  - id: efs
+    label: Amazon EFS
+    blurb: An elastic NFS file system many Linux instances can mount at once, across Availability Zones.
+    service: amazon-efs
+  - id: fsx
+    label: Amazon FSx
+    blurb: Managed third-party file systems — Windows File Server, Lustre, NetApp ONTAP, OpenZFS.
+  - id: s3-storage-class
+    label: S3 storage classes
+    blurb: Standard through Glacier Deep Archive, trading retrieval time and cost against each other.
+    service: amazon-s3
+  - id: s3-lifecycle
+    label: S3 lifecycle policies
+    blurb: Rules that move or expire objects on age, so tiering happens without anyone remembering to do it.
+    service: amazon-s3
+  - id: s3-versioning
+    label: S3 versioning
+    blurb: Keeping every version of an object, which turns an overwrite or a delete into something recoverable.
+    service: amazon-s3
+  - id: s3-encryption
+    label: S3 encryption
+    blurb: SSE-S3, SSE-KMS and SSE-C — who holds the key, and who can therefore read the object.
+    service: amazon-s3
+  - id: s3-access-control
+    label: S3 access control
+    blurb: Bucket policies, Block Public Access and IAM working together to decide who can read an object.
+    service: amazon-s3
+  - id: durability
+    label: Durability and availability
+    blurb: Two different promises — whether the data still exists, and whether you can reach it right now.
+  - id: datasync
+    label: AWS DataSync
+    blurb: Managed, accelerated transfer between on-premises storage and AWS over the network.
+  - id: snow-family
+    label: AWS Snow Family
+    blurb: Physical devices for moving data when the network would take longer than a courier.
+  - id: storage-decision
+    label: Choosing a storage service
+    blurb: Block, file or object — decided by the access pattern, not by the volume of data.
+
+  # ── module 6 · Database Services ──────────────────────────────────────
+  - id: rds
+    label: Amazon RDS
+    blurb: Managed relational databases where AWS handles patching, backups and failover, and you keep the schema.
+    service: amazon-rds
+  - id: multi-az
+    label: Multi-AZ deployment
+    blurb: A synchronous standby in a second zone that takes over automatically. Availability, not performance.
+    service: amazon-rds
+  - id: read-replica
+    label: Read replicas
+    blurb: Asynchronous copies that serve reads. Performance and eventual consistency, not automatic failover.
+    service: amazon-rds
+  - id: aurora
+    label: Amazon Aurora
+    blurb: A cloud-native engine with a shared storage layer replicated six ways across three zones.
+    service: amazon-aurora
+  - id: dynamodb
+    label: Amazon DynamoDB
+    blurb: A managed key-value and document store with single-digit-millisecond reads at any scale — if the key design is right.
+    service: amazon-dynamodb
+  - id: partition-key
+    label: Partition key design
+    blurb: The single decision that determines whether DynamoDB spreads your traffic or concentrates it on one partition.
+    service: amazon-dynamodb
+  - id: capacity-mode
+    label: Capacity modes
+    blurb: Provisioned versus on-demand, and the traffic shape that makes each one cheaper.
+    service: amazon-dynamodb
+  - id: gsi
+    label: Global secondary index
+    blurb: A different partition key over the same table, with its own capacity and eventual consistency.
+    service: amazon-dynamodb
+  - id: lsi
+    label: Local secondary index
+    blurb: A different sort key under the same partition key, fixed at table creation.
+    service: amazon-dynamodb
+  - id: redshift
+    label: Amazon Redshift
+    blurb: A columnar warehouse for analytical queries over large volumes, not for transactional traffic.
+  - id: elasticache
+    label: Amazon ElastiCache
+    blurb: Managed Redis or Memcached in front of a database, to absorb repeated reads.
+  - id: dms
+    label: AWS Database Migration Service
+    blurb: Moving a database to AWS with minimal downtime, optionally converting the engine on the way.
+  - id: database-decision
+    label: Choosing a database
+    blurb: Relational versus key-value versus warehouse, decided by the query pattern and the consistency you owe.
+
+  # ── module 7 · Monitoring & Scaling ───────────────────────────────────
+  - id: cloudwatch-metric
+    label: CloudWatch metrics
+    blurb: Time-series data emitted by services and by you, at one-minute or one-second resolution.
+    service: amazon-cloudwatch
+  - id: cloudwatch-logs
+    label: CloudWatch Logs
+    blurb: Centralised log storage with retention, metric filters and a query language over it.
+    service: amazon-cloudwatch
+  - id: cloudwatch-alarm
+    label: CloudWatch alarms
+    blurb: A threshold over a metric with an action attached — the seam between observing and reacting.
+    service: amazon-cloudwatch
+  - id: cloudtrail
+    label: AWS CloudTrail
+    blurb: A record of who called which API, from where, and whether it was allowed.
+  - id: flow-logs
+    label: VPC Flow Logs
+    blurb: A record of accepted and rejected traffic at the interface, subnet or VPC level.
+    service: amazon-vpc
+  - id: eventbridge
+    label: Amazon EventBridge
+    blurb: A bus that routes events by pattern, decoupling the thing that happened from what reacts to it.
+  - id: alb
+    label: Application Load Balancer
+    blurb: Layer 7 routing on host, path, header and method, with a target group per destination.
+    service: elastic-load-balancing
+  - id: nlb
+    label: Network Load Balancer
+    blurb: Layer 4 at very high throughput with a static IP per zone, and no request inspection.
+    service: elastic-load-balancing
+  - id: gwlb
+    label: Gateway Load Balancer
+    blurb: Transparent insertion of third-party appliances into the traffic path, using GENEVE.
+    service: elastic-load-balancing
+  - id: target-group
+    label: Target groups
+    blurb: Where a listener rule sends traffic, and where the health check that gates it lives.
+    service: elastic-load-balancing
+  - id: health-check
+    label: Health checks
+    blurb: The probe that decides whether a target receives traffic, and the reason a healthy fleet can still fail.
+    service: elastic-load-balancing
+  - id: auto-scaling
+    label: Auto Scaling groups
+    blurb: A desired count maintained across zones, replacing unhealthy instances without anyone being paged.
+  - id: scaling-policy
+    label: Scaling policies
+    blurb: Target tracking, step and scheduled — three different answers to "when should this get bigger?".
+  - id: observability
+    label: Observability
+    blurb: Metrics, logs and traces together — enough to answer a question you had not thought to ask in advance.
+  - id: cost-monitoring
+    label: Cost monitoring
+    blurb: Budgets, anomaly detection and cost allocation tags — noticing the bill before it arrives.
+
+  # ── module 8 · Automation ─────────────────────────────────────────────
+  - id: cloudformation
+    label: AWS CloudFormation
+    blurb: Declaring infrastructure as a template so an environment can be rebuilt rather than remembered.
+  - id: template-anatomy
+    label: Template anatomy
+    blurb: Parameters, mappings, conditions, resources and outputs, and which of them belong in the template versus a parameter store.
+  - id: change-set
+    label: Change sets
+    blurb: A preview of what a stack update would add, modify, replace or destroy, before anything happens.
+  - id: stack-drift
+    label: Stack drift
+    blurb: The gap between what the template says and what the account actually contains.
+  - id: nested-stack
+    label: Nested stacks
+    blurb: Composing templates so a shared pattern is written once and consumed by many.
+  - id: stack-set
+    label: StackSets
+    blurb: Deploying the same stack across many accounts and Regions from one place.
+  - id: cdk
+    label: AWS CDK
+    blurb: Generating CloudFormation from a general-purpose language, with the loops and types that come with one.
+  - id: systems-manager
+    label: AWS Systems Manager
+    blurb: Operating fleets — patching, running commands, session access — without inbound ports or SSH keys.
+  - id: parameter-store
+    label: Parameter Store
+    blurb: Configuration and secrets addressed by path, versioned, with a free tier and no rotation.
+  - id: secrets-manager
+    label: Secrets Manager
+    blurb: Secrets with built-in rotation and native database integration, charged per secret.
+  - id: session-manager
+    label: Session Manager
+    blurb: Shell access to an instance through an outbound connection, IAM-controlled and fully logged.
+  - id: patch-manager
+    label: Patch Manager
+    blurb: Scheduled, auditable patching of a fleet against a baseline you define.
+
+  # ── module 9 · Containers & Microservices ─────────────────────────────
+  - id: container-image
+    label: Container images
+    blurb: An immutable artifact of application and dependencies, built once and promoted between environments.
+  - id: ecr
+    label: Amazon ECR
+    blurb: A private registry with image scanning, lifecycle policies and immutable tags.
+  - id: ecs
+    label: Amazon ECS
+    blurb: AWS-native container orchestration with a small concept surface and no control plane to run.
+  - id: eks
+    label: Amazon EKS
+    blurb: Managed Kubernetes, for organisations that need the ecosystem rather than workloads that need the scheduler.
+  - id: task-definition
+    label: Task definitions
+    blurb: The container, its resources, its role and its logging — the unit ECS actually schedules.
+  - id: service-discovery
+    label: Service discovery
+    blurb: How one service finds another without hardcoding an address that will change.
+  - id: sidecar
+    label: Sidecar pattern
+    blurb: A helper container sharing a task's lifecycle and network — proxies, log shippers, agents.
+  - id: microservice-tradeoff
+    label: Monolith versus microservices
+    blurb: Independent deployment and scaling, bought with network calls, partial failure and operational surface.
+  - id: xray
+    label: AWS X-Ray
+    blurb: Distributed tracing that shows where the time went across a chain of services.
+
+  # ── module 10 · Networking, Part 2 ────────────────────────────────────
+  - id: vpc-peering
+    label: VPC peering
+    blurb: A one-to-one, non-transitive connection between two VPCs. Cheap, and it does not scale.
+  - id: transit-gateway
+    label: Transit Gateway
+    blurb: A regional hub that replaces an n-squared peering mesh with one attachment per VPC.
+  - id: gateway-endpoint
+    label: Gateway VPC endpoints
+    blurb: A route-table entry giving private access to S3 and DynamoDB at no charge.
+  - id: interface-endpoint
+    label: Interface VPC endpoints
+    blurb: An elastic network interface in your subnet giving private access to a service, billed hourly.
+  - id: privatelink
+    label: AWS PrivateLink
+    blurb: Exposing your own service to another VPC privately, without peering or route sharing.
+  - id: direct-connect
+    label: AWS Direct Connect
+    blurb: A dedicated physical circuit to AWS with consistent latency, provisioned in weeks not minutes.
+  - id: site-to-site-vpn
+    label: Site-to-Site VPN
+    blurb: An encrypted tunnel to AWS over the public internet, available in under an hour.
+  - id: route53-policy
+    label: Route 53 routing policies
+    blurb: Simple, weighted, latency, failover, geolocation and multivalue — six answers to "which endpoint?".
+  - id: dns-resolution
+    label: Hybrid DNS resolution
+    blurb: Route 53 Resolver endpoints, so on-premises and VPC can each resolve the other's names.
+
+  # ── module 11 · Serverless Architecture ───────────────────────────────
+  - id: api-gateway
+    label: Amazon API Gateway
+    blurb: A managed front door for APIs — authorisation, throttling, validation and routing to a backend.
+  - id: lambda-pattern
+    label: Lambda invocation patterns
+    blurb: Synchronous, asynchronous and stream-based, each with different retry and failure behaviour.
+  - id: sqs
+    label: Amazon SQS
+    blurb: A work queue where each message is processed by exactly one consumer.
+  - id: sqs-fifo
+    label: SQS FIFO queues
+    blurb: Exactly-once processing and strict ordering within a message group, at lower throughput.
+  - id: dlq
+    label: Dead-letter queues
+    blurb: Where a message goes after it has failed enough times, so a poison message is visible rather than silent.
+  - id: sns
+    label: Amazon SNS
+    blurb: Pub/sub fan-out — one publish becomes a copy for every subscriber.
+  - id: kinesis
+    label: Kinesis Data Streams
+    blurb: A replayable, ordered stream that several consumers read at their own position.
+  - id: firehose
+    label: Kinesis Data Firehose
+    blurb: Buffered delivery to S3, Redshift or OpenSearch with no consumer code to write.
+  - id: step-functions
+    label: AWS Step Functions
+    blurb: A state machine that orchestrates steps, handles retries, and survives far longer than a function can run.
+  - id: amazon-mq
+    label: Amazon MQ
+    blurb: Managed ActiveMQ or RabbitMQ, for applications that already speak JMS, AMQP or MQTT.
+  - id: event-driven
+    label: Event-driven design
+    blurb: Choosing between a work queue, fan-out, routed events and a replayable stream.
+  - id: idempotency
+    label: Idempotency
+    blurb: Making a repeated delivery harmless, which at-least-once delivery makes mandatory rather than optional.
+
+  # ── module 12 · Edge Services ─────────────────────────────────────────
+  - id: cloudfront
+    label: Amazon CloudFront
+    blurb: A caching CDN that serves content from the edge and shortens the TLS handshake.
+  - id: cache-behaviour
+    label: Cache behaviours
+    blurb: Path patterns deciding which origin serves a request and what may be cached.
+  - id: cache-key
+    label: Cache keys
+    blurb: Which headers, cookies and query strings vary the cache — and therefore how well it works.
+  - id: oac
+    label: Origin Access Control
+    blurb: Letting CloudFront read a private S3 bucket so nothing else can.
+  - id: waf
+    label: AWS WAF
+    blurb: Request inspection at layer 7 — IP sets, rate limits, managed rule groups, SQL injection.
+  - id: shield
+    label: AWS Shield
+    blurb: DDoS protection, standard for everyone and Advanced for a fee with a response team.
+  - id: global-accelerator
+    label: AWS Global Accelerator
+    blurb: Two static anycast IPs and the AWS backbone, for any TCP or UDP protocol.
+  - id: edge-compute
+    label: Edge compute
+    blurb: CloudFront Functions for header rewrites, Lambda@Edge for anything heavier.
+  - id: hybrid-edge
+    label: Outposts, Local Zones and Wavelength
+    blurb: AWS hardware in your data centre, your city, or a mobile operator's network.
+
+  # ── module 13 · Backup & Recovery ─────────────────────────────────────
+  - id: rpo-rto
+    label: RPO and RTO
+    blurb: How much data you may lose, and how long recovery may take. Both are business decisions.
+  - id: dr-strategy
+    label: The four DR strategies
+    blurb: Backup and restore, pilot light, warm standby and multi-site — cost rising as recovery time falls.
+  - id: aws-backup
+    label: AWS Backup
+    blurb: One policy governing backups across EBS, RDS, EFS, DynamoDB and more, with a vault you can lock.
+  - id: backup-vault-lock
+    label: Vault Lock
+    blurb: Write-once retention on backups that not even an administrator can shorten.
+  - id: cross-region-backup
+    label: Cross-Region copies
+    blurb: Putting a recovery point somewhere the original Region's failure cannot reach.
+  - id: pilot-light
+    label: Pilot light
+    blurb: Data replicating continuously while the compute that would use it sits switched off.
+  - id: warm-standby
+    label: Warm standby
+    blurb: A scaled-down running copy, ready to take traffic once it is scaled up.
+  - id: failover-testing
+    label: Testing failover
+    blurb: The difference between a plan and a capability. An untested restore is an assumption.
+

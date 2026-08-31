@@ -1,0 +1,16 @@
+module: edge
+title: "Edge Services — checkpoint"
+passScore: 70
+items:
+  - edge-oac-01
+  - edge-cache-key-02
+  - edge-cf-vs-ga-03
+  - edge-rate-limit-04
+  - edge-transfer-cost-05
+  - edge-hybrid-06
+  - edge-dynamic-cdn-07
+  - edge-waf-count-mode-09
+  - edge-latency-order-10
+  - edge-alb-origin-12
+  - edge-hit-rate-fill-15
+  - edge-review-16

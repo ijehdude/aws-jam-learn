@@ -1,0 +1,114 @@
+---
+slug: pipelines-and-environments
+title: Pipelines and environments
+summary: Why staging drifted from production, and the small number of rules that stop it happening again.
+estimatedMinutes: 11
+concepts: [iac, cloudformation, stack-drift, parameter-store]
+---
+
+The module frame is the most common infrastructure failure there is: two environments that were supposed to be the same, that are not, and nobody can say which is right.
+
+It has one cause. **The environments were built separately.**
+
+## One template, many parameters
+
+The rule that fixes it: every environment is the same template with different parameters. Not a copy. Not a branch. The same file.
+
+<Compare
+  columns={['A template per environment', 'One template, parameterised']}
+  rows={[
+    { label: 'Staging matches production', values: ['Until the first divergent edit', 'By construction'] },
+    { label: 'Testing a change', values: ['Tests the staging template', 'Tests the production template'] },
+    { label: 'Where differences live', values: ['Scattered through the file', 'In one parameter block you can read'] },
+    { label: 'Cost of a new environment', values: ['Copy, edit, discover what you missed', 'A parameter file'] },
+  ]}
+  chooseWhen={[
+    'Never, for environments of the same system.',
+    'Always. If the difference cannot be expressed as a parameter, it is a difference worth arguing about.',
+  ]}
+/>
+
+<Callout type="gotcha">
+"Staging is smaller" is the difference that legitimises all the others. Size belongs in a parameter. The moment staging has a *structural* difference — one AZ instead of two, no WAF, a different database engine — it stops predicting anything about production, which is the only reason it exists.
+</Callout>
+
+## Promotion, not rebuilding
+
+An artifact is built once and promoted. The container image tested in staging is the image deployed to production — the same digest, not a rebuild from the same commit.
+
+Rebuilding for each environment reintroduces exactly the variance the pipeline exists to remove: a dependency resolves to a newer patch version, a base image moves, a build tool changes.
+
+<Snippet
+  lang="text"
+  filename="promotion.txt"
+  code={`build once
+  └─ image sha256:9f2c...  ← this exact digest, everywhere
+
+deploy to dev        → template.yaml + dev.params      → sha256:9f2c...
+run tests
+deploy to staging    → template.yaml + staging.params  → sha256:9f2c...
+run tests
+manual approval
+deploy to production → template.yaml + prod.params     → sha256:9f2c...
+
+One template. One artifact. Three parameter files. Nothing is rebuilt.`}
+/>
+
+## The pipeline's own permissions
+
+The deployment role is the most privileged thing in the account — it creates and destroys infrastructure. Two habits keep it honest:
+
+- **A role per environment.** The staging pipeline cannot touch production, because its role cannot.
+- **A permissions boundary on the deployment role**, so a compromised pipeline cannot create a role more powerful than itself.
+
+<Callout type="security">
+`iam:PassRole` on the deployment role deserves the same scrutiny it got in module 2. A pipeline that can pass any role to CloudFormation can effectively do anything any role in the account can do. Scope it to a path.
+</Callout>
+
+## Making drift visible
+
+Drift detection on a schedule, with an alarm, turns drift from archaeology into a pull request.
+
+<Snippet
+  lang="yaml"
+  filename="drift-watch.yaml"
+  code={`# Detect drift nightly, and tell someone. Drift found the next morning is
+# a five-minute fix; drift found six months later is an investigation.
+NightlyDriftCheck:
+  Type: AWS::Scheduler::Schedule
+  Properties:
+    ScheduleExpression: 'cron(0 3 * * ? *)'
+    Target:
+      Arn: !GetAtt DriftDetectionFunction.Arn
+      RoleArn: !GetAtt SchedulerRole.Arn
+
+# Config takes the same idea further: it records every configuration change
+# continuously, so you get the timeline rather than a nightly snapshot.
+ConfigRecorder:
+  Type: AWS::Config::ConfigurationRecorder
+  Properties:
+    RecordingGroup:
+      AllSupported: true
+      IncludeGlobalResourceTypes: true`}
+/>
+
+## The rebuild test
+
+The honest measure of whether infrastructure is really code: **could you delete this environment and recreate it from the repository?**
+
+Most teams believe they could and have not tried. Running that test on a non-production environment once a quarter finds the manual steps nobody documented — and it is the same exercise as a disaster recovery drill, which is module 13.
+
+<Decision
+  question="Staging and production have drifted. The team proposes documenting the current differences in a spreadsheet and reviewing it monthly. What do you suggest instead?"
+  options={[
+    { id: 'a', text: 'Rebuild staging from the production template with staging parameters' },
+    { id: 'b', text: 'Accept the spreadsheet — the differences are known and small' },
+    { id: 'c', text: 'Update the staging template to match production as it is today' },
+  ]}
+  answer="a"
+  reveal="(b) documents a problem monthly rather than removing it, and the spreadsheet will be out of date within a fortnight. (c) is closer and preserves whatever accidental state production has accumulated, including things nobody chose. (a) is the one that ends the class of problem: one template, two parameter files, staging rebuilt from it. The rebuild also *is* the test — every manual step nobody documented surfaces during it, which is precisely the information the spreadsheet was trying to approximate."
+/>
+
+## The decision this enables
+
+You can look at two environments that should match and say why they do not — and the fix is structural rather than a promise to be more careful.

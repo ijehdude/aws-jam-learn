@@ -1,0 +1,245 @@
+id: the-nat-gateway-bill
+title: "The NAT gateway bill"
+domain: cost
+difficulty: medium
+brief: >
+  Your monthly bill has a line item you cannot explain: $4,180 of NAT gateway
+  charges, of which only $98 is the hourly rate. Data processing is the rest.
+  The workload is a fleet of instances in private subnets reading and writing
+  large objects in S3, in the same Region. Nobody has changed the architecture
+  in a year.
+timeLimitSeconds: 1200
+concepts: [nat-gateway, gateway-endpoint, interface-endpoint, privatelink, vpc, cost-monitoring, flow-logs]
+modules: [networking-1, networking-2, storage]
+
+tasks:
+  - id: where-the-money-goes
+    prompt: >
+      $98 hourly, $4,082 data processing. What does that ratio tell you?
+    points: 10
+    options:
+      - id: a
+        text: "Roughly 90 TB of traffic crossed the NAT gateway, and traffic to S3 in the same Region did not need to"
+        correct: true
+        why: >
+          NAT gateway data processing is charged per gigabyte in each
+          direction, so a bill dominated by processing means volume, not
+          uptime. S3 in the same Region is reachable through a gateway
+          endpoint, which has no hourly charge and no per-gigabyte charge at
+          all.
+      - id: b
+        text: "The NAT gateway is undersized and is being charged for burst capacity"
+        correct: false
+        why: >
+          NAT gateways scale automatically and have no size to choose. There is
+          no burst charge.
+        constraint_flip: >
+          Sizing is a real concern for a *NAT instance*, where you pick the
+          instance type and its bandwidth is your ceiling.
+      - id: c
+        text: "Cross-AZ data transfer is being billed through the NAT gateway"
+        correct: false
+        why: >
+          Cross-AZ transfer is a separate line item. It is worth checking
+          independently and it is not what a data-processing charge is.
+        constraint_flip: >
+          Cross-AZ charges become the dominant term when instances talk to a
+          NAT gateway in another AZ — a real and separate design error, fixed
+          by one gateway per AZ.
+      - id: d
+        text: "The instances have public IPs and are paying twice"
+        correct: false
+        why: >
+          Instances with public IPs do not route through a NAT gateway at all,
+          so there would be no processing charge to explain.
+        constraint_flip: >
+          Double-pathing is a genuine finding when a subnet has both an
+          internet gateway route and instances that also hold Elastic IPs — the
+          symptom is a NAT gateway with almost no traffic.
+    hints:
+      - text: >
+          Divide the processing charge by the per-gigabyte rate. Then ask where
+          that many gigabytes could be going.
+    debrief: >
+      An hourly charge of $98 with $4,082 of processing is a volume problem. Ask
+      what the volume is and whether it needed to leave the VPC.
+
+  - id: the-endpoint
+    prompt: >
+      Which endpoint removes the S3 traffic from the NAT gateway?
+    points: 15
+    options:
+      - id: a
+        text: "A gateway VPC endpoint for S3, added to the private subnets' route tables"
+        correct: true
+        why: >
+          A gateway endpoint is a route table entry that sends S3-bound traffic
+          directly to the service without leaving the AWS network. It costs
+          nothing per hour and nothing per gigabyte, which removes the entire
+          $4,082.
+      - id: b
+        text: "An interface VPC endpoint for S3"
+        correct: false
+        why: >
+          It works, and it charges per hour per AZ and per gigabyte — cheaper
+          than NAT, far more expensive than the gateway endpoint that exists
+          for exactly this.
+        constraint_flip: >
+          The interface endpoint is the right choice when the traffic
+          originates *outside* the VPC — from on-premises over Direct Connect
+          or a VPN — which a gateway endpoint cannot serve.
+      - id: c
+        text: "A PrivateLink connection to the S3 service provider account"
+        correct: false
+        why: >
+          PrivateLink is the mechanism underneath interface endpoints; there is
+          no separate S3 provider account to connect to.
+        constraint_flip: >
+          PrivateLink is exactly right for reaching a *third-party* SaaS or
+          another team's service privately, which is its actual purpose.
+      - id: d
+        text: "A second NAT gateway, to spread the load and reduce per-gateway charges"
+        correct: false
+        why: >
+          Data processing is charged per gigabyte, not per gateway. Two
+          gateways process the same 90 TB and add a second hourly charge.
+        constraint_flip: >
+          A second gateway is correct for availability and for avoiding
+          cross-AZ charges — one per AZ is the standard pattern — but it is
+          never a volume discount.
+    hints:
+      - text: >
+          Two kinds of VPC endpoint exist. One of them is free and only works
+          for two services.
+    debrief: >
+      Gateway endpoints exist for S3 and DynamoDB, cost nothing, and are a
+      route table change. They are the first thing to check on any NAT bill.
+
+  - id: what-else
+    prompt: >
+      With S3 removed, $700 of processing remains. The instances also call
+      Secrets Manager, ECR and CloudWatch Logs. What now?
+    points: 15
+    options:
+      - id: a
+        text: "Interface endpoints for the services with meaningful volume, after checking the per-endpoint hourly cost against the NAT processing it removes"
+        correct: true
+        why: >
+          Interface endpoints cost roughly $7–8 per AZ per month plus a
+          per-gigabyte rate below NAT's. They pay for themselves above a
+          modest volume and lose money below it, so the answer is arithmetic
+          rather than principle — and ECR image pulls and CloudWatch Logs are
+          usually well above the line.
+      - id: b
+        text: "Interface endpoints for every service the instances call"
+        correct: false
+        why: >
+          Each endpoint carries an hourly charge in each AZ. Adding twenty
+          endpoints for services with kilobytes of traffic costs more than the
+          NAT processing it saves.
+        constraint_flip: >
+          Endpoints everywhere is the right answer when the requirement is that
+          no traffic leaves the VPC at all — a regulated workload with no
+          internet route, where cost is not the driver.
+      - id: c
+        text: "Remove the NAT gateway entirely and use endpoints for everything"
+        correct: false
+        why: >
+          It is achievable and it means every future outbound dependency — an
+          OS package repository, a third-party API — becomes a new project. It
+          is a big architectural commitment made to save $700.
+        constraint_flip: >
+          A fully endpoint-only VPC is exactly right for a workload with a
+          fixed, audited set of AWS-only dependencies — and then removing the
+          NAT gateway is a security win as much as a cost one.
+      - id: d
+        text: "Accept the $700 as the cost of internet access"
+        correct: false
+        why: >
+          It is not internet access — ECR and CloudWatch Logs are AWS services
+          with endpoints available. Accepting a charge before checking the
+          arithmetic is how the first $4,082 accumulated.
+        constraint_flip: >
+          Accepting the charge is right for genuinely internet-bound traffic
+          with low volume, where an endpoint does not exist to buy.
+    hints:
+      - text: >
+          Interface endpoints are not free. Work out the break-even volume
+          before deciding.
+    debrief: >
+      Endpoint decisions are arithmetic: hourly cost per AZ versus the NAT
+      processing avoided. Do the sum per service rather than adopting a policy.
+
+  - id: never-again
+    prompt: >
+      What stops the next unexplained line item from running for a year?
+    points: 10
+    options:
+      - id: a
+        text: "A budget with an anomaly-detection alert on the NAT gateway usage type, plus VPC flow logs retained long enough to answer 'to where?'"
+        correct: true
+        why: >
+          The alert catches the change in the bill; the flow logs answer the
+          question the bill raises. Without the logs you know the amount and
+          not the destination, which is what made this take a year.
+      - id: b
+        text: "A monthly cost review meeting with the engineering leads"
+        correct: false
+        why: >
+            A meeting detects a large enough change eventually and cannot
+            attribute it — this charge was visible for twelve months of
+            meetings.
+        constraint_flip: >
+          Review meetings are genuinely effective for the decisions the data
+          cannot make — whether a workload should exist, whether a team's
+          budget should change.
+      - id: c
+        text: "Cost allocation tags on every resource"
+        correct: false
+        why: >
+          Tags tell you which team owns a charge. They do not tell you the
+          charge is wrong, and a NAT gateway's tag would have pointed at the
+          platform team who did not generate the traffic.
+        constraint_flip: >
+          Tagging is exactly the right control for a chargeback model, where
+          the question is "whose cost is this?" rather than "should this cost
+          exist?".
+      - id: d
+        text: "Reserved capacity for the NAT gateway"
+        correct: false
+        why: >
+          There is no reserved pricing for NAT gateways, and it would have
+          discounted a charge that should have been zero.
+        constraint_flip: >
+          Commitment-based discounts are the right lever for steady compute —
+          Savings Plans on the instance fleet, which is a separate and real
+          opportunity here.
+    hints:
+      - text: >
+          You need two things: something that notices, and something that can
+          explain what it noticed.
+    debrief: >
+      Anomaly alerts find the change; flow logs explain it. One without the
+      other leaves you with a number and no story.
+
+reference:
+  summary: >
+    Same-Region S3 traffic was routed through a NAT gateway for a year. A free
+    gateway endpoint removes it; the remaining services are an arithmetic
+    decision; anomaly detection plus flow logs stop the next one running for
+    twelve months.
+  decisions:
+    - label: "Reading the bill"
+      choice: "Processing-dominated charge means volume — ~90 TB that need not have crossed the NAT"
+    - label: "The fix"
+      choice: "Gateway VPC endpoint for S3 — no hourly charge, no per-GB charge"
+    - label: "The remainder"
+      choice: "Interface endpoints where volume clears the break-even, per service"
+    - label: "Prevention"
+      choice: "Cost anomaly alert on the NAT usage type, plus retained VPC flow logs"
+
+reference_links:
+  - label: "Gateway endpoints for Amazon S3"
+    url: "https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html"
+  - label: "NAT gateway pricing and data processing"
+    url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"

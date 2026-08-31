@@ -1,0 +1,256 @@
+id: the-hot-partition
+title: "The hot partition"
+domain: performant
+difficulty: hard
+brief: >
+  A DynamoDB table backing a leaderboard throttles every evening between 20:00
+  and 22:00. Consumed capacity across the table sits at eleven percent of what
+  is provisioned. The team's proposal is to triple the provisioned capacity.
+  You have twenty minutes and the table's access patterns to work out whether
+  that would help.
+timeLimitSeconds: 1200
+concepts: [dynamodb, partition-key, capacity-mode, gsi, lsi, cache-key, elasticache]
+modules: [databases, edge]
+
+tasks:
+  - id: read-the-key
+    prompt: >
+      Here is the table definition and the dominant query. What is wrong?
+    artifact:
+      label: "Table and access pattern"
+      lang: json
+      content: |
+        {
+          "TableName": "leaderboard",
+          "KeySchema": [
+            { "AttributeName": "game_date", "KeyType": "HASH" },
+            { "AttributeName": "score#player", "KeyType": "RANGE" }
+          ],
+          "ProvisionedThroughput": { "ReadCapacityUnits": 3000, "WriteCapacityUnits": 1500 },
+          "DominantQuery": "Query where game_date = today, ScanIndexForward=false, Limit=100"
+        }
+    points: 15
+    options:
+      - id: a
+        text: "The partition key is the date, so every read and write for the current day lands on one partition and hits the per-partition limit while the table looks idle"
+        correct: true
+        why: >
+          A partition is capped at roughly 3,000 read and 1,000 write units
+          regardless of how much the table is provisioned. Keying on the date
+          means today's partition takes one hundred percent of the traffic and
+          the other partitions take none — which is exactly how eleven percent
+          table utilisation coexists with throttling.
+      - id: b
+        text: "The sort key concatenates two attributes, which prevents efficient range queries"
+        correct: false
+        why: >
+          Composite sort keys are a standard and effective modelling technique;
+          score#player is precisely how you get a leaderboard ordered by score.
+        constraint_flip: >
+          It would be a real defect if the query needed to filter by player
+          without knowing the score — then the concatenation order makes the
+          key unusable and you would need a GSI.
+      - id: c
+        text: "Provisioned capacity is too low for the evening peak"
+        correct: false
+        why: >
+          Eleven percent utilisation says otherwise. Tripling it raises the
+          per-partition ceiling somewhat but leaves the distribution — the
+          actual defect — untouched.
+        constraint_flip: >
+          If utilisation were sitting at ninety-five percent across many
+          partitions, more capacity really would be the answer, and on-demand
+          the easier version of it.
+      - id: d
+        text: "The query uses ScanIndexForward=false, which forces a full scan in reverse"
+        correct: false
+        why: >
+          ScanIndexForward controls the direction of a Query along the sort
+          key. It is an index traversal in either direction, not a scan.
+        constraint_flip: >
+          If the operation were genuinely a Scan rather than a Query, direction
+          would be the least of the problems and the whole access pattern would
+          need rethinking.
+    hints:
+      - text: >
+          Eleven percent of the table's capacity, and still throttled. Where
+          does the other eighty-nine percent live?
+      - text: >
+          Ask how many distinct partition key values are active at 20:30.
+    debrief: >
+      DynamoDB throughput is provisioned per table and enforced per partition.
+      A low-cardinality partition key concentrates traffic and produces
+      throttling at trivial table utilisation.
+
+  - id: the-remodel
+    prompt: >
+      How do you spread the load without losing the leaderboard query?
+    points: 15
+    options:
+      - id: a
+        text: "Write-shard the key as game_date#shard for a fixed shard count, and fan the query out across shards, merging client-side"
+        correct: true
+        why: >
+          It multiplies the available partitions by the shard count while
+          keeping the query answerable — N parallel queries with Limit 100
+          each, merged and truncated. It is the standard remedy for a
+          deliberately low-cardinality key.
+      - id: b
+        text: "Switch the partition key to player_id"
+        correct: false
+        why: >
+          It distributes beautifully and destroys the access pattern: you can
+          no longer read the top hundred for a day without scanning every
+          player.
+        constraint_flip: >
+          player_id is exactly the right partition key for the *other* query
+          this application will need — a player's own history — which is what a
+          GSI is for.
+      - id: c
+        text: "Switch the table to on-demand capacity mode"
+        correct: false
+        why: >
+          On-demand removes the provisioning decision, not the per-partition
+          ceiling. A single hot partition throttles in on-demand mode too.
+        constraint_flip: >
+          On-demand is the right call once the key is well-distributed and the
+          traffic is spiky — it turns a two-hour evening peak into a cost
+          question rather than a capacity-planning one.
+      - id: d
+        text: "Add a global secondary index on game_date with the same sort key"
+        correct: false
+        why: >
+          A GSI with the same partition key reproduces the same hot partition,
+          with its own capacity to throttle.
+        constraint_flip: >
+          A GSI is the right tool when the *key* differs — a sparse index on
+          "flagged" entries, for instance, which is naturally well-distributed.
+    hints:
+      - text: >
+          You need more partition key values without giving up the ability to
+          ask for today's top hundred.
+    debrief: >
+      Write sharding trades a slightly more complex read for a distribution
+      that scales. Pick the shard count from your peak write rate, not from
+      taste.
+
+  - id: the-read-path
+    prompt: >
+      The leaderboard is read forty thousand times a minute and changes at
+      most once a second. What removes most of that load entirely?
+    points: 10
+    options:
+      - id: a
+        text: "Cache the computed top-100 with a one-second TTL — in DAX or ElastiCache — so the table serves roughly one read per second instead of forty thousand per minute"
+        correct: true
+        why: >
+          When reads vastly outnumber changes, the correct fix is not to scale
+          the read path but to remove it. A one-second TTL is invisible to the
+          user and reduces database reads by three orders of magnitude.
+      - id: b
+        text: "Enable DynamoDB Accelerator with the default five-minute TTL"
+        correct: false
+        why: >
+          Right mechanism, wrong parameter: a five-minute-stale leaderboard is
+          a bug report, and the whole product is the freshness.
+        constraint_flip: >
+          The default TTL is fine for reference data that changes daily — a
+          product catalogue, a pricing table.
+      - id: c
+        text: "Use eventually consistent reads to halve the capacity consumed"
+        correct: false
+        why: >
+          It is already the default and halving forty thousand reads still
+          leaves twenty thousand against the same hot partition.
+        constraint_flip: >
+          Choosing eventual consistency deliberately is a real and correct
+          optimisation when a workload has been using strongly consistent reads
+          without needing them — an easy fifty percent.
+      - id: d
+        text: "Serve the leaderboard from a CloudFront cache with a one-second TTL"
+        correct: false
+        why: >
+          It works for anonymous, identical responses, and a leaderboard that
+          highlights the viewer's own rank is per-user, so the cache key
+          fragments and the hit rate collapses.
+        constraint_flip: >
+          Correct the moment the response is genuinely identical for everyone —
+          split the personalised fragment out and CloudFront becomes the
+          cheapest layer of all.
+    hints:
+      - text: >
+          Compare the read rate with the change rate. The ratio tells you what
+          to do.
+    debrief: >
+      Read-heavy, change-light data belongs in a cache. Set the TTL from how
+      stale the answer may be, not from a default.
+
+  - id: the-alarm
+    prompt: >
+      What do you watch so this is detected before customers notice?
+    points: 10
+    options:
+      - id: a
+        text: "ThrottledRequests and the per-partition contributor insights, alongside consumed-versus-provisioned capacity"
+        correct: true
+        why: >
+          Throttling is the symptom, contributor insights name the hot key, and
+          the capacity comparison is what makes the discrepancy obvious. The
+          three together diagnose in a glance what took this team a week.
+      - id: b
+        text: "ConsumedReadCapacityUnits against the provisioned ceiling"
+        correct: false
+        why: >
+          It is the metric that made this invisible — eleven percent looks
+          healthy while the table throttles.
+        constraint_flip: >
+          It is the right primary metric once the key is well distributed,
+          where table-level utilisation genuinely tracks partition-level
+          pressure.
+      - id: c
+        text: "SuccessfulRequestLatency percentiles"
+        correct: false
+        why: >
+          Throttled requests fail rather than run slowly, so they leave latency
+          percentiles largely unmoved while error rates climb.
+        constraint_flip: >
+          Latency percentiles are the right signal for a table whose items have
+          grown large or whose queries return too much — a different
+          performance failure with a different shape.
+      - id: d
+        text: "Application error rate"
+        correct: false
+        why: >
+          It detects the outcome after the SDK has exhausted its retries, which
+          is late and does not say why.
+        constraint_flip: >
+          It is the right top-level alarm for page duty — it just needs the
+          three above beneath it to be actionable.
+    hints:
+      - text: >
+          The metric everyone watched said everything was fine. Add the one
+          that would not have.
+    debrief: >
+      Watch throttles and hot keys, not utilisation. Utilisation is an average,
+      and averages hide exactly this failure.
+
+reference:
+  summary: >
+    A date-based partition key concentrated every evening's traffic onto one
+    partition. Shard the key, cache the read path against its change rate, and
+    alarm on throttles and hot keys rather than on average utilisation.
+  decisions:
+    - label: "Diagnosis"
+      choice: "Low-cardinality partition key — one hot partition at 11% table utilisation"
+    - label: "Data model fix"
+      choice: "Write-shard as game_date#shard, scatter-gather the query, merge client-side"
+    - label: "Read path"
+      choice: "Cache the computed top-100 with a one-second TTL"
+    - label: "Detection"
+      choice: "ThrottledRequests plus contributor insights for hot keys"
+
+reference_links:
+  - label: "Designing partition keys to distribute your workload"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html"
+  - label: "DynamoDB Accelerator (DAX)"
+    url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DAX.html"

@@ -1,0 +1,98 @@
+---
+slug: ebs-volume-types
+title: EBS volume types
+summary: What each volume type sells you, why IOPS and throughput are different limits, and the credit systems that catch people out.
+estimatedMinutes: 12
+concepts: [ebs-volume-type, iops, instance-sizing]
+---
+
+EBS volume types differ in one thing: what performance they sell and how they price it. Choosing badly is quiet — nothing errors, everything is just slower than it should be.
+
+## IOPS and throughput are not the same limit
+
+**IOPS** is operations per second. It matters when the workload does many small reads and writes — a database doing random access.
+
+**Throughput** is megabytes per second. It matters when the workload moves large contiguous blocks — log processing, backups, analytics scans.
+
+A volume can be starved of one while the other is idle. Diagnosing "the disk is slow" starts with working out which.
+
+<Compare
+  columns={['gp3', 'io2 Block Express', 'st1', 'sc1']}
+  rows={[
+    { label: 'Type', values: ['General purpose SSD', 'Provisioned IOPS SSD', 'Throughput HDD', 'Cold HDD'] },
+    { label: 'Baseline', values: ['3,000 IOPS, 125 MB/s, free', 'Whatever you provision', '40 MB/s per TB', '12 MB/s per TB'] },
+    { label: 'Maximum', values: ['16,000 IOPS, 1,000 MB/s', '256,000 IOPS, 4,000 MB/s', '500 MB/s', '250 MB/s'] },
+    { label: 'Independent of size', values: ['Yes — provision IOPS separately', 'Yes', 'No — scales with size', 'No'] },
+    { label: 'Durability', values: ['99.8-99.9%', '99.999%', '99.8-99.9%', '99.8-99.9%'] },
+    { label: 'Good for', values: ['Almost everything', 'Latency-critical databases needing a guarantee', 'Big sequential reads', 'Archive on a filesystem'] },
+  ]}
+  chooseWhen={[
+    'The default. Start here and only move if measurement says otherwise.',
+    'A database where a latency spike is an incident and you need a provisioned guarantee.',
+    'Large sequential workloads where MB/s matters and IOPS does not.',
+    'Rarely accessed data that must still look like a filesystem.',
+  ]}
+/>
+
+<Callout type="cost">
+gp3 replaced gp2 and is both cheaper per GB and better: gp2's performance is tied to volume size, so teams over-provisioned capacity to buy IOPS. On gp3 you buy them separately. Migrating gp2 to gp3 is an in-place modification with no downtime and is usually an immediate 20% saving on the storage line.
+</Callout>
+
+## The credit systems
+
+Two older types run on burst buckets, and both produce the same confusing symptom: fine for a while, then abruptly slow.
+
+- **gp2** has an IOPS burst bucket. Small volumes get 3,000 IOPS until credits run out, then drop to 3 IOPS per GB — for a 100 GB volume, that is 300.
+- **st1 and sc1** have throughput burst buckets that work the same way.
+
+The metric is `BurstBalance`. If a volume slows down predictably under sustained load and `BurstBalance` is at zero, that is the answer.
+
+<Callout type="gotcha">
+This is the storage twin of the T-instance credit problem, and it presents identically: everything looks healthy until it does not. On gp3 the issue disappears, because there is no burst bucket — you get what you provisioned, continuously.
+</Callout>
+
+## Instance limits sit on top
+
+A volume can be provisioned for 16,000 IOPS and still not deliver them, because the **instance** has its own EBS bandwidth limit that scales with size. A small instance with a large fast volume is throttled at the instance, and no amount of volume tuning fixes it.
+
+<Snippet
+  lang="bash"
+  filename="which-limit.sh"
+  code={`# Is the volume the limit, or the instance?
+aws cloudwatch get-metric-statistics --namespace AWS/EBS \\
+  --metric-name VolumeReadOps --dimensions Name=VolumeId,Value=vol-0abc \\
+  --start-time "$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+  --period 300 --statistics Sum
+
+# gp2/st1/sc1 only — zero here explains a sudden, sustained slowdown.
+aws cloudwatch get-metric-statistics --namespace AWS/EBS \\
+  --metric-name BurstBalance --dimensions Name=VolumeId,Value=vol-0abc \\
+  --start-time "$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+  --period 300 --statistics Minimum
+
+# Instance-level throttling: if these are non-zero, the instance is the cap.
+# EBSIOBalance% and EBSByteBalance% on the AWS/EC2 namespace.`}
+/>
+
+## Snapshots are incremental and Regional
+
+An EBS snapshot goes to S3, invisible to you, and is incremental: only changed blocks are stored after the first. Deleting an old snapshot does not break newer ones — AWS keeps whatever blocks are still referenced.
+
+Snapshots are Regional, so copying one to another Region is an explicit step and is how EBS data participates in a disaster recovery plan.
+
+<Decision
+  question="A PostgreSQL database on a 500 GB gp2 volume slows dramatically every afternoon under heavy load. CPU is 30%, and the slowdown is progressive rather than sudden. What do you check?"
+  options={[
+    { id: 'a', text: 'The volume’s BurstBalance metric' },
+    { id: 'b', text: 'Whether the instance type has enough memory for the working set' },
+    { id: 'c', text: 'Whether the database needs a read replica' },
+  ]}
+  answer="a"
+  reveal="(b) is worth ruling out and produces a different signature — memory pressure shows as swapping and a sharp cliff rather than a progressive decline. (c) is a solution looking for a diagnosis; adding a replica before knowing the cause may just move the problem. (a) fits the shape exactly: a 500 GB gp2 volume has a baseline of 1,500 IOPS and bursts to 3,000 while credits last. Progressive afternoon slowdown is credits draining. Migrating to gp3 removes the burst model entirely and provisions IOPS independently of size — usually cheaper too."
+/>
+
+## The decision this enables
+
+You can now diagnose "the disk is slow" properly: is it IOPS or throughput, is it the volume or the instance, and is it a credit bucket running dry? Three questions, and the answer is in CloudWatch.

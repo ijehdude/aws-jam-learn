@@ -1,0 +1,112 @@
+---
+slug: auto-scaling
+title: Auto Scaling
+summary: Why the scaling loop overshoots, which policy to reach for, and how to pick a metric that tracks what users experience.
+estimatedMinutes: 13
+concepts: [auto-scaling, scaling-policy, cloudwatch-metric, health-check]
+---
+
+An Auto Scaling group is a control loop with a delay in it, and every scaling problem is a property of that delay.
+
+<Diagram id="asg-scaling-loop" />
+
+## Why it overshoots
+
+Instances emit metrics. A policy compares them against a target and changes desired capacity. New instances boot, start, pass a grace period, and only then take traffic.
+
+That is roughly three minutes during which the metric keeps rising because nothing has been added yet — so the policy keeps adding. Then all of it arrives at once, the metric collapses, and the policy over-corrects downward.
+
+Two levers:
+
+- **Shorten the delay.** Bake dependencies into the AMI. Eleven minutes of boot cannot be tuned around.
+- **Damp the loop.** An instance warm-up period tells the policy to ignore new instances until they are contributing; a cooldown stops consecutive adjustments treading on each other.
+
+<Callout type="gotcha">
+Scaling on CPU when the bottleneck is elsewhere produces a fleet that never scales. A queue-consuming worker blocked on IO sits at 15% CPU with a queue of ten thousand messages. The metric has to reflect the constraint.
+</Callout>
+
+## The three policy types
+
+<Compare
+  columns={['Target tracking', 'Step scaling', 'Scheduled']}
+  rows={[
+    { label: 'You specify', values: ['A metric and a target value', 'Alarm thresholds and adjustment sizes', 'A time and a capacity'] },
+    { label: 'AWS decides', values: ['How much to add or remove', 'Nothing', 'Nothing'] },
+    { label: 'Complexity', values: ['One number', 'Several alarms and steps', 'A cron expression'] },
+    { label: 'Handles gradual load', values: ['Well', 'Well', 'Not at all'] },
+    { label: 'Handles a known event', values: ['Reactively — always behind', 'Reactively', 'Pre-emptively'] },
+    { label: 'Reach for it when', values: ['Almost always', 'A large jump needs a different response from a small one', 'The load is on a calendar'] },
+  ]}
+  chooseWhen={[
+    'The default. One metric, one target, and AWS works out the adjustment.',
+    'The response should be non-linear — add 1 at 60%, add 10 at 90%.',
+    'You know in advance: market open, a scheduled batch, a broadcast.',
+  ]}
+/>
+
+Scheduled and target tracking combine well: schedule capacity up before a known event so the reactive policy is not starting from behind.
+
+## Choosing the metric
+
+<Compare
+  columns={['CPU utilisation', 'Requests per target', 'Queue depth per instance']}
+  rows={[
+    { label: 'Good when', values: ['The workload is genuinely CPU-bound', 'A web tier behind a load balancer', 'Workers consuming from a queue'] },
+    { label: 'Misleads when', values: ['Blocked on IO, or on a burstable instance', 'Requests vary wildly in cost', 'Messages vary wildly in cost'] },
+    { label: 'Tracks user experience', values: ['Indirectly', 'Closely', 'Closely'] },
+    { label: 'Available by default', values: ['Yes', 'Yes, from the ALB', 'Needs a computed metric'] },
+  ]}
+  chooseWhen={[
+    'CPU is measurably the constraint — verify before assuming.',
+    'A web tier: ALBRequestCountPerTarget is usually the best single metric available.',
+    'Asynchronous workers, where backlog is what users actually feel.',
+  ]}
+/>
+
+<Snippet
+  lang="yaml"
+  filename="scaling.yaml"
+  code={`ScalingPolicy:
+  Type: AWS::AutoScaling::ScalingPolicy
+  Properties:
+    PolicyType: TargetTrackingScaling
+    TargetTrackingConfiguration:
+      PredefinedMetricSpecification:
+        PredefinedMetricType: ALBRequestCountPerTarget
+        ResourceLabel: !Sub '\${LoadBalancerFullName}/\${TargetGroupFullName}'
+      TargetValue: 800
+      # Ignore instances that are still starting, or the policy counts
+      # capacity that is not yet contributing and adds more on top.
+      EstimatedInstanceWarmup: 180
+
+# Get ahead of a known event rather than reacting to it.
+MarketOpen:
+  Type: AWS::AutoScaling::ScheduledAction
+  Properties:
+    AutoScalingGroupName: !Ref AppGroup
+    Recurrence: '45 7 * * MON-FRI'   # 15 minutes before the rush
+    DesiredCapacity: 20`}
+/>
+
+## Instance refresh
+
+Changing a launch template does not change running instances. **Instance refresh** rolls the fleet with a minimum healthy percentage, so a new AMI reaches production without a manual replacement or a second Auto Scaling group.
+
+<Callout type="cost">
+Scaling *in* is where the saving lives, and it is the half teams disable after one bad experience. If scale-in is causing problems, the usual culprits are a deregistration delay that is too short — cutting off in-flight requests — or a termination policy that removes the wrong instances. Fix those rather than turning scale-in off.
+</Callout>
+
+<Decision
+  question="A queue-consuming worker fleet never scales out. Its Auto Scaling policy targets 70% CPU. The workers sit at 15% CPU while the queue holds tens of thousands of messages. What do you change?"
+  options={[
+    { id: 'a', text: 'Lower the CPU target to 20% so the policy triggers' },
+    { id: 'b', text: 'Scale on a computed metric of queue depth per instance instead' },
+    { id: 'c', text: 'Switch to scheduled scaling based on observed traffic patterns' },
+  ]}
+  answer="b"
+  reveal="(a) is the tempting quick fix and it makes the metric even more meaningless — you would be scaling on a number that has no relationship to backlog, and it would flap. (c) helps only if the load is predictable, which a queue backlog usually is not. (b) fixes the actual defect: these workers are blocked on IO, so CPU will never reflect the constraint. Backlog per instance — ApproximateNumberOfMessagesVisible divided by the group's in-service count — is what users actually feel, and it scales the fleet for the right reason."
+/>
+
+## The decision this enables
+
+You can look at a scaling configuration and ask the two questions that matter: **does this metric reflect the constraint**, and **is the loop damped enough not to fight itself?**

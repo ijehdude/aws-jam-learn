@@ -1,0 +1,70 @@
+---
+slug: hybrid-edge
+title: Outposts, Local Zones and Wavelength
+summary: Three ways AWS hardware moves closer to you, and the specific requirement each one answers.
+estimatedMinutes: 10
+concepts: [hybrid-edge, edge-location, local-zone]
+---
+
+Sometimes a Region is not close enough, or the data is not allowed to leave a building. Three services answer that, and they are often confused because they sound similar.
+
+## The three
+
+<Compare
+  columns={['Outposts', 'Local Zones', 'Wavelength']}
+  rows={[
+    { label: 'Where the hardware is', values: ['Your data centre', 'An AWS facility in a metro area', 'Inside a mobile operator’s network'] },
+    { label: 'Answers', values: ['"The data may not leave this building"', '"Single-digit ms to this city"', '"Single-digit ms to 5G devices"'] },
+    { label: 'You manage', values: ['Power, space, network to it', 'Nothing', 'Nothing'] },
+    { label: 'Services available', values: ['A subset — EC2, EBS, S3, RDS, ECS, EKS', 'A subset, growing', 'A small subset'] },
+    { label: 'Connected to', values: ['A parent Region', 'A parent Region', 'A parent Region'] },
+    { label: 'Fails when', values: ['Your site loses power', 'That zone has an outage', 'The operator’s network has an outage'] },
+  ]}
+  chooseWhen={[
+    'Regulation or physics requires the data to stay on your premises — a factory floor, a hospital, a trading venue.',
+    'Users in one metropolitan area need latency a Region cannot provide, and the workload can live in AWS.',
+    'The clients are mobile devices on 5G and the latency budget is a few milliseconds.',
+  ]}
+/>
+
+<Callout type="gotcha">
+All three are extensions of a parent Region, not independent. Control-plane operations still go to the Region, so a loss of connectivity means existing workloads keep running while new launches and management calls fail. Outposts has local capability for some services precisely to soften that.
+</Callout>
+
+## What "closer" actually buys
+
+Latency is dominated by distance and by the number of round trips. Moving compute from a Region 200 km away to a Local Zone 20 km away removes a few milliseconds per round trip — meaningful for a real-time system making many of them, and irrelevant for a page load that makes three.
+
+Before reaching for hybrid edge, check whether the latency is distance or design. Twenty sequential calls at 5 ms each is 100 ms of application design, and no amount of moving hardware fixes it.
+
+<Callout type="cost">
+Outposts is a substantial commitment — a rack, a three-year term, and space and power in your facility. It is right when a regulator forbids the data leaving, and it is an expensive answer to "the Region feels far away".
+</Callout>
+
+## The order to consider them
+
+For a latency complaint, in ascending order of cost and commitment:
+
+1. **Fix the application.** Fewer round trips, parallel calls, a cache.
+2. **CloudFront.** Terminate TLS at the edge; cache what is cacheable.
+3. **Global Accelerator.** Shorten the path for uncacheable, non-HTTP traffic.
+4. **A second Region.** If users genuinely need low-latency writes nearby.
+5. **A Local Zone.** If a specific metro needs compute closer than any Region.
+6. **Outposts.** If the data may not leave your building at all.
+
+Most complaints are resolved at step one or two. Arriving at step six without passing through the others usually means the wrong problem was diagnosed.
+
+<Decision
+  question="A hospital's imaging system must process scans where patient data never leaves the hospital's premises, while using AWS services for the rest of the workflow. What fits?"
+  options={[
+    { id: 'a', text: 'AWS Outposts in the hospital data centre' },
+    { id: 'b', text: 'A Local Zone in the nearest city' },
+    { id: 'c', text: 'A dedicated Region with data residency guarantees' },
+  ]}
+  answer="a"
+  reveal="(b) misreads the requirement as latency when it is residency — a Local Zone is an AWS facility, so the data has still left the premises. (c) satisfies a residency requirement stated at country level, and this one is stated at building level, which no Region can meet. (a) is what Outposts exists for: AWS-managed hardware physically in the hospital, running EC2 and S3 locally with the same APIs, so the imaging data is processed on site while the rest of the workflow uses the parent Region."
+/>
+
+## The decision this enables
+
+You can tell a residency requirement from a latency one — they sound similar and have completely different answers — and you know to exhaust the cheap options before committing to a rack.

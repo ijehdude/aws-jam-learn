@@ -1,0 +1,110 @@
+---
+slug: endpoints-and-privatelink
+title: Endpoints and PrivateLink
+summary: Reaching AWS services without a NAT gateway, and exposing your own service to another VPC without sharing a network.
+estimatedMinutes: 12
+concepts: [gateway-endpoint, interface-endpoint, privatelink, nat-gateway]
+---
+
+A private subnet reaching S3 through a NAT gateway is sending traffic out to the internet and back into AWS, and paying per gigabyte for the privilege. VPC endpoints remove that trip.
+
+## The two kinds
+
+<Compare
+  columns={['Gateway endpoint', 'Interface endpoint']}
+  rows={[
+    { label: 'Services', values: ['S3 and DynamoDB only', 'Almost everything else'] },
+    { label: 'How it works', values: ['A prefix-list route in the route table', 'An ENI with a private IP in your subnet'] },
+    { label: 'Cost', values: ['Free', 'Hourly per ENI per AZ, plus per GB'] },
+    { label: 'Cross-Region', values: ['No', 'No'] },
+    { label: 'On-premises can use it', values: ['No', 'Yes, over Direct Connect or VPN'] },
+    { label: 'Controlled by', values: ['An endpoint policy', 'An endpoint policy and a security group'] },
+  ]}
+  chooseWhen={[
+    'S3 or DynamoDB. It is free, so there is no reason not to.',
+    'Any other service a private subnet needs, or when on-premises must reach the service privately.',
+  ]}
+/>
+
+<Callout type="cost">
+A gateway endpoint for S3 is free and removes S3 traffic from the NAT gateway's per-GB processing charge entirely. On a workload that pulls container images or writes logs to S3, this is frequently the single largest saving available in a VPC — and it takes one route table entry.
+</Callout>
+
+## Endpoint policies
+
+An endpoint policy is a resource policy on the endpoint. It constrains what can be reached *through* it, regardless of what the caller's IAM policy allows.
+
+That makes it a data perimeter control:
+
+<Snippet
+  lang="json"
+  filename="endpoint-policy.json"
+  code={`{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": "*",
+    "Action": ["s3:GetObject", "s3:PutObject"],
+    "Resource": [
+      "arn:aws:s3:::company-data/*",
+      "arn:aws:s3:::company-artifacts/*"
+    ],
+    "Condition": {
+      "StringEquals": { "aws:PrincipalOrgID": "o-abc123xyz" }
+    }
+  }]
+}`}
+/>
+
+An instance in this VPC now cannot reach *any other* S3 bucket through this endpoint — including a bucket in an account an attacker controls. That closes a real exfiltration path that IAM alone does not, because IAM governs what your principals may do and not what the network permits.
+
+<Callout type="security">
+This is the network half of a data perimeter. IAM says which principals may act; the endpoint policy says which resources are reachable at all. Together they mean a compromised instance cannot copy your data to somebody else's bucket even with valid credentials.
+</Callout>
+
+## PrivateLink
+
+PrivateLink exposes **your own service** to another VPC — or to a customer's account — without peering, without sharing routes, and without either side seeing the other's network.
+
+The consumer gets an interface endpoint in their VPC. It looks like any other service. There is no route between the two VPCs, so CIDRs may overlap freely.
+
+<Compare
+  columns={['Peering / Transit Gateway', 'PrivateLink']}
+  rows={[
+    { label: 'What is shared', values: ['Network routes between VPCs', 'One service, on one port'] },
+    { label: 'Direction', values: ['Bidirectional', 'One-way: consumer to provider'] },
+    { label: 'Overlapping CIDRs', values: ['Impossible', 'Fine — there is no route'] },
+    { label: 'Blast radius', values: ['Whatever the route tables permit', 'One endpoint service'] },
+    { label: 'Consumer sees', values: ['The provider’s address space', 'An ENI in their own subnet'] },
+    { label: 'Scale', values: ['Tens of VPCs', 'Thousands of consumers'] },
+  ]}
+  chooseWhen={[
+    'Two networks genuinely need to reach each other broadly — your own environments.',
+    'You are exposing a service to another team, another account, or a customer. This is the SaaS shape.',
+  ]}
+/>
+
+<Callout type="exam">
+"Expose a service to hundreds of customer VPCs" is PrivateLink. "Connect two VPCs" is peering. "Connect many VPCs and on-premises" is Transit Gateway. The distinguishing phrase for PrivateLink is exposing a *service* rather than connecting a *network*.
+</Callout>
+
+## Interface endpoints and DNS
+
+An interface endpoint comes with **private DNS**, which overrides the public service name inside your VPC so existing code needs no change — `s3.eu-west-1.amazonaws.com` simply resolves to the endpoint's private address.
+
+This depends on `enableDnsSupport` and `enableDnsHostnames` on the VPC. With private DNS disabled or DNS support off, calls silently continue going out through the NAT gateway, and the endpoint you are paying for does nothing.
+
+<Decision
+  question="A private subnet's instances pull large container images from ECR and write logs to S3, all through a NAT gateway. The NAT data processing charge is the largest line on the network bill. What do you add?"
+  options={[
+    { id: 'a', text: 'A gateway endpoint for S3 and interface endpoints for ECR' },
+    { id: 'b', text: 'A second NAT gateway to spread the load' },
+    { id: 'c', text: 'A Transit Gateway with a shared egress VPC' },
+  ]}
+  answer="a"
+  reveal="(b) spreads the same traffic across two gateways and doubles the hourly charge while leaving the per-GB processing identical — it addresses throughput, not cost. (c) is a sound pattern for centralising egress across many VPCs and does not stop this traffic being processed by a NAT gateway somewhere. (a) removes the traffic from the NAT path entirely: the S3 gateway endpoint is free, and the ECR interface endpoints cost hourly but far less than processing every image pull. Check DNS support is on, or the endpoints will exist and be bypassed."
+/>
+
+## The decision this enables
+
+Before adding a NAT gateway or a peering connection, you can ask whether an endpoint would do — and whether what you are sharing is a network or a service, because those have different answers.

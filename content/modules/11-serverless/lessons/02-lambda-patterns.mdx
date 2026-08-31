@@ -1,0 +1,105 @@
+---
+slug: lambda-patterns
+title: Lambda invocation patterns
+summary: Three ways a function is invoked, three different retry behaviours, and where a failure goes in each.
+estimatedMinutes: 12
+concepts: [lambda-pattern, dlq, sqs, api-gateway]
+---
+
+The same function behaves very differently depending on how it is invoked. Getting this wrong produces retries you did not expect and failures you never see.
+
+## The three patterns
+
+<Compare
+  columns={['Synchronous', 'Asynchronous', 'Event source mapping']}
+  rows={[
+    { label: 'Caller', values: ['API Gateway, ALB, direct invoke', 'S3, SNS, EventBridge', 'SQS, Kinesis, DynamoDB Streams'] },
+    { label: 'Caller waits', values: ['Yes', 'No — gets a 202', 'n/a — Lambda polls'] },
+    { label: 'Retries on error', values: ['None — the caller decides', 'Twice, automatically', 'Until success or expiry'] },
+    { label: 'Failure destination', values: ['Returned to the caller', 'On-failure destination or DLQ', 'The source queue’s DLQ'] },
+    { label: 'Concurrency shape', values: ['One per concurrent request', 'Lambda scales it', 'Batches, bounded by pollers'] },
+    { label: 'Ordering', values: ['n/a', 'None', 'Per shard or message group'] },
+  ]}
+  chooseWhen={[
+    'A user or service is waiting for the answer.',
+    'The work must happen but nobody is waiting — and you must configure where failures go.',
+    'Work arrives in a queue or a stream and should be consumed in batches.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Asynchronous invocation retries **twice** by default, with delays. A function that is not idempotent and writes to a database will therefore write three times when it errors after the write but before returning. This is the most common source of duplicate records in an event-driven system.
+</Callout>
+
+## Where failures go
+
+Each pattern loses messages differently when nothing is configured:
+
+- **Synchronous** — the error returns to the caller. Nothing is lost, and nothing is retried unless the caller retries.
+- **Asynchronous** — after two retries the event is **discarded silently** unless you set an on-failure destination or a DLQ. This is the one that surprises people.
+- **Event source mapping from SQS** — the message returns to the queue and is retried until `maxReceiveCount`, then moves to the queue's DLQ. If the queue has no DLQ, it is retried until it expires.
+
+<Snippet
+  lang="yaml"
+  filename="failure-destinations.yaml"
+  code={`# Asynchronous invocation: without this, a failing event is gone
+# after two retries and nothing records that it existed.
+EventInvokeConfig:
+  Type: AWS::Lambda::EventInvokeConfig
+  Properties:
+    FunctionName: !Ref ProcessOrder
+    Qualifier: $LATEST
+    MaximumRetryAttempts: 2
+    MaximumEventAgeInSeconds: 3600
+    DestinationConfig:
+      OnFailure:
+        Destination: !GetAtt FailedEventsQueue.Arn
+      OnSuccess:
+        Destination: !GetAtt AuditTopic.Arn      # optional, and useful
+
+# Event source mapping from SQS: the DLQ lives on the QUEUE, not the
+# function, and maxReceiveCount decides how many attempts happen first.
+OrdersQueue:
+  Type: AWS::SQS::Queue
+  Properties:
+    VisibilityTimeout: 180        # ≥ 6× the function timeout
+    RedrivePolicy:
+      deadLetterTargetArn: !GetAtt OrdersDlq.Arn
+      maxReceiveCount: 5`}
+/>
+
+## Visibility timeout is the setting people get wrong
+
+When a consumer receives an SQS message it becomes invisible for the **visibility timeout**. If processing takes longer, the message reappears and is processed again — by a second consumer, concurrently with the first.
+
+The rule: **visibility timeout should be at least six times the function timeout.** Too short and you get duplicate processing that looks like a bug in your code.
+
+<Callout type="security">
+Duplicate processing is not an edge case to be eliminated; SQS standard queues are at-least-once by design. Idempotency is the answer, and it is covered in the next lesson.
+</Callout>
+
+## Concurrency
+
+Two controls, easily confused:
+
+- **Reserved concurrency** caps a function *and* guarantees it that much. Use it to stop one function starving the account, and to protect a downstream database from being connected to a thousand times.
+- **Provisioned concurrency** keeps environments initialised, removing cold starts. It is billed continuously, which trades away part of why you chose Lambda.
+
+<Callout type="cost">
+Reserved concurrency is free and frequently the more valuable of the two. A function pulling from a queue with unbounded concurrency will happily open two thousand database connections during a backlog and take the database down — which turns a queue backlog into an outage.
+</Callout>
+
+<Decision
+  question="An S3 upload triggers a Lambda function asynchronously. The function fails for a subset of files, and the team only discovers it weeks later from a customer report. What was missing?"
+  options={[
+    { id: 'a', text: 'An on-failure destination or DLQ on the function' },
+    { id: 'b', text: 'A longer function timeout' },
+    { id: 'c', text: 'S3 event notification retries' },
+  ]}
+  answer="a"
+  reveal="(c) misplaces the responsibility — S3 hands the event to Lambda and its job is done; the retry behaviour belongs to asynchronous invocation. (b) might fix whatever caused the failures and does nothing about the ones already lost. (a) is the gap: asynchronous invocation retries twice and then discards the event silently, with no record that it existed. An on-failure destination captures it with the error context, and an alarm on that queue's depth turns 'weeks later from a customer' into 'within a minute'."
+/>
+
+## The decision this enables
+
+For any function you can say how it is invoked, how many times it will retry, and where a failure ends up — and if the answer to the last one is "nowhere", that is the finding.

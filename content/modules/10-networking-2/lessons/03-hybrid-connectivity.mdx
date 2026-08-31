@@ -1,0 +1,94 @@
+---
+slug: hybrid-connectivity
+title: Direct Connect and VPN
+summary: Two ways to reach an on-premises network, what each actually guarantees, and why the answer is often both.
+estimatedMinutes: 12
+concepts: [direct-connect, site-to-site-vpn, transit-gateway]
+---
+
+Both connect AWS to a data centre. They differ on three axes: how long they take to get, what they cost, and what they guarantee.
+
+## The comparison
+
+<Compare
+  columns={['Site-to-Site VPN', 'Direct Connect']}
+  rows={[
+    { label: 'Time to provision', values: ['Under an hour', 'Weeks to months — it is a physical circuit'] },
+    { label: 'Travels over', values: ['The public internet, encrypted', 'A dedicated private circuit'] },
+    { label: 'Latency', values: ['Variable — whatever the internet is doing', 'Consistent'] },
+    { label: 'Bandwidth', values: ['Up to ~1.25 Gbps per tunnel', '1, 10 or 100 Gbps, or sub-1G hosted'] },
+    { label: 'Encryption', values: ['IPsec, always', 'None by default — add MACsec or run a VPN over it'] },
+    { label: 'Cost', values: ['Hourly plus data transfer out', 'Port hours plus much cheaper data transfer'] },
+    { label: 'Resilience', values: ['Two tunnels per connection, automatically', 'One circuit unless you buy a second'] },
+  ]}
+  chooseWhen={[
+    'You need connectivity this week, the traffic is modest, or it is the backup path.',
+    'Consistent latency, large sustained transfer, or a compliance requirement that traffic not cross the internet.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Direct Connect is **not encrypted**. A dedicated circuit is private in the sense that it is not shared, and the traffic is in the clear. If a regulator's requirement is encryption in transit rather than physical isolation, you need MACsec or an IPsec VPN running over the Direct Connect.
+</Callout>
+
+## The usual answer is both
+
+A single Direct Connect circuit is a single point of failure — one cable, one provider, one building. The standard resilient design is a Direct Connect for the primary path and a VPN as backup, with BGP preferring the circuit and failing over automatically.
+
+That gives consistent latency in normal operation and a path that still works when a digger finds the fibre.
+
+<Snippet
+  lang="text"
+  filename="hybrid-paths.txt"
+  code={`Resilience, in ascending order of cost
+
+  1  One VPN connection            two tunnels, one customer gateway
+                                   internet-dependent, fine for backup
+
+  2  Two VPN connections           two customer gateways, two devices
+                                   survives a device failure on your side
+
+  3  One Direct Connect + VPN      consistent latency, internet backup
+                                   ← the common production answer
+
+  4  Two Direct Connects,          survives a location failure
+     separate locations            ← what "maximum resilience" means
+
+BGP handles the failover. Set local preference so the circuit wins
+while it is healthy, and confirm the VPN actually carries traffic
+in a test — a backup path nobody has exercised is an assumption.`}
+/>
+
+## Where it attaches
+
+A **virtual private gateway** attaches to one VPC. Fine for one VPC, and it does not scale — each VPC needs its own, and each needs its own VPN or Direct Connect gateway association.
+
+A **Transit Gateway** attaches once and every VPC that needs on-premises access propagates the routes. One VPN, one Direct Connect, reachable by whichever spokes you choose.
+
+<Callout type="cost">
+Data transfer *out* over Direct Connect is substantially cheaper per gigabyte than over the internet or a VPN. For a workload moving large volumes to on-premises continuously, the circuit frequently pays for itself on that line alone — which is a different justification from latency, and a stronger one to take to finance.
+</Callout>
+
+## Hybrid DNS
+
+Neither connection resolves names. On-premises systems cannot resolve a VPC's private hosted zone, and VPC instances cannot resolve on-premises names, until you configure Route 53 Resolver:
+
+- An **inbound endpoint** lets on-premises resolvers query Route 53 for AWS names.
+- An **outbound endpoint** plus forwarding rules let VPC instances query on-premises DNS for their names.
+
+Forgetting this produces connectivity that works by IP address and fails by hostname, which is one of the more confusing hybrid failure modes because the network is genuinely fine.
+
+<Decision
+  question="A company needs on-premises connectivity within a fortnight for a migration, and eventually wants consistent latency for a database replication link. What do you do?"
+  options={[
+    { id: 'a', text: 'Start a VPN now, and order Direct Connect in parallel for the replication link' },
+    { id: 'b', text: 'Order Direct Connect and wait for it before starting the migration' },
+    { id: 'c', text: 'Use a VPN permanently, with two tunnels for resilience' },
+  ]}
+  answer="a"
+  reveal="(b) misses the deadline — a Direct Connect circuit is physical, and weeks is the optimistic figure. (c) meets the deadline and leaves database replication on a path whose latency varies with whatever the internet is doing that afternoon. (a) is the standard sequence: a VPN in under an hour unblocks the migration, the circuit arrives when it arrives, and the VPN is then repurposed as the backup path rather than thrown away. Set BGP local preference so the circuit wins once it is live."
+/>
+
+## The decision this enables
+
+You can separate the three questions people merge — how soon, how consistent, how encrypted — and answer each with a different part of the design.

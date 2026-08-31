@@ -1,0 +1,28 @@
+slug: edge
+number: 12
+title: "Edge Services"
+frame: >
+  Your bill shows £14,000 a month in S3 data transfer. Australian users report
+  slow page loads. Security has asked for protection against a credential
+  stuffing attack that started last week. Three problems, and the same layer of
+  the stack solves all of them.
+estimatedMinutes: 80
+objectives:
+  - Decide what makes content cacheable, and what a cache key does to a hit rate
+  - Keep an S3 origin private while CloudFront serves from it
+  - Choose between CloudFront and Global Accelerator from the protocol and the requirement
+  - Place WAF where it can actually see the request, and rate-limit deliberately
+  - Say what Outposts, Local Zones and Wavelength each exist for
+domains: [performant, cost, secure]
+concepts:
+  - cloudfront
+  - cache-behaviour
+  - cache-key
+  - oac
+  - waf
+  - shield
+  - global-accelerator
+  - edge-compute
+  - hybrid-edge
+  - edge-location
+prerequisites: [fundamentals, storage, monitoring-scaling]

@@ -1,0 +1,306 @@
+module: edge
+title: "Configure a CDN distribution"
+intro: >
+  Three problems — a £14,000 transfer bill, slow Australian users, and a
+  credential stuffing attack — all answered at the edge, and the order matters.
+  You will make the origin unreachable, diagnose a 4% hit rate, and pick a
+  control that works against rotating addresses.
+estimatedMinutes: 22
+
+steps:
+  - id: brief
+    kind: instruction
+    title: Three problems, one layer
+    body: >
+      Assets are served directly from a public S3 bucket. Australian users
+      report slow page loads while the application itself responds quickly. A
+      credential stuffing attack against the login endpoint started last week
+      from thousands of rotating addresses.
+    expected: >
+      Make the origin unreachable first — every other control is meaningless
+      until requests have to go through the distribution.
+
+  - id: origin
+    kind: choice
+    title: The bucket stays public
+    body: >
+      The team fronts the bucket with CloudFront and attaches a WAF. They keep
+      the bucket public "because CloudFront needs to read it". What do you say?
+    options:
+      - id: a
+        text: "Use Origin Access Control — otherwise the WAF, rate limits and logging are all bypassable"
+        correct: true
+        correction: >
+          Right, and this is the finding that invalidates every other control in
+          the review. Anyone who learns the bucket URL goes around the CDN
+          entirely — restoring the original transfer bill and losing the WAF.
+          OAC lets CloudFront read a private bucket, with Block Public Access
+          left on.
+      - id: b
+        text: "Nothing — CloudFront does require the bucket to be readable"
+        correct: false
+        correction: >
+          Origin Access Control exists precisely so it does not. This belief is
+          what produces the configuration.
+      - id: c
+        text: "Add a bucket policy allowing the CloudFront service principal"
+        correct: false
+        correction: >
+          Half the answer and dangerous alone. Without an AWS:SourceArn
+          condition pinning it to your distribution, that policy lets anyone's
+          distribution read your bucket.
+      - id: d
+        text: "Enable S3 access logging so bypasses are visible"
+        correct: false
+        correction: >
+          That records the bypass rather than preventing it. Useful afterwards
+          to confirm nothing still reaches the bucket directly.
+
+  - id: hit-rate
+    kind: inspect
+    title: A 4% hit rate
+    body: >
+      The distribution is in place and the hit rate is 4%. Here is the cache
+      policy for the default behaviour.
+    artifact:
+      lang: json
+      content: |
+        {
+          "CachePolicy": {
+            "Name": "default-behaviour",
+            "DefaultTTL": 86400,
+            "MaxTTL": 31536000,
+            "MinTTL": 0,
+            "ParametersInCacheKeyAndForwardedToOrigin": {
+              "HeadersConfig": {
+                "HeaderBehavior": "whitelist",
+                "Headers": ["Accept-Language", "User-Agent"]
+              },
+              "CookiesConfig": {
+                "CookieBehavior": "all"
+              },
+              "QueryStringsConfig": {
+                "QueryStringBehavior": "all"
+              }
+            }
+          },
+          "_note": "The site sets an analytics cookie on first visit.",
+          "_observed": { "CacheHitRate": 0.04 }
+        }
+    question: What is causing the 4% hit rate?
+    options:
+      - id: a
+        text: "CookieBehavior all — the per-visitor analytics cookie makes every request a unique cache key"
+        correct: true
+        correction: >
+          Exactly, and it is the dominant cause. A cookie unique per visitor
+          means every key is populated once and never requested again — the hit
+          rate cannot exceed a rounding error. User-Agent and all query strings
+          multiply it further, but the cookie alone guarantees near-zero. The
+          analytics cookie is read by browser JavaScript and never changes the
+          bytes CloudFront serves.
+      - id: b
+        text: "DefaultTTL of 86400 is too short for static assets"
+        correct: false
+        correction: >
+          A day is ample, and irrelevant here: each key has exactly one
+          requester, so a longer TTL retains entries nobody will ask for again.
+      - id: c
+        text: "MinTTL of 0 lets the origin disable caching"
+        correct: false
+        correction: >
+          A real consideration in general — an origin sending no-cache would be
+          honoured — and not what is happening. The key fragmentation explains
+          the number on its own.
+      - id: d
+        text: "Accept-Language is fragmenting the cache across languages"
+        correct: false
+        correction: >
+          Language typically has a handful of values, which is a reasonable and
+          intentional split on a localised site. Cookies are the order of
+          magnitude that matters.
+
+  - id: australia
+    kind: choice
+    title: The Australian users
+    body: >
+      With the cache key fixed, Australian users still report slower loads than
+      European ones for the uncacheable parts of the site. What do you consider
+      before deploying a second Region?
+    options:
+      - id: a
+        text: "Nothing further — CloudFront already terminates TLS at the edge and carries the rest on the AWS backbone"
+        correct: true
+        correction: >
+          Right. For a distant user, the handshake completing a few
+          milliseconds away rather than a hundred is most of the perceived
+          latency, and it applies to entirely uncacheable content. A second
+          Region is a permanent operational cost, and it is only justified when
+          users genuinely need low-latency *writes* nearby.
+      - id: b
+        text: "Deploy a second Region in Sydney immediately"
+        correct: false
+        correction: >
+          That is step five of five. It buys low-latency writes, which nothing
+          in the complaint asks for, and costs a second environment to deploy,
+          monitor and keep consistent forever.
+      - id: c
+        text: "Add a Local Zone in Sydney"
+        correct: false
+        correction: >
+          Local Zones serve a metro area needing single-digit-millisecond
+          compute. This is a page load over a long distance, which the edge
+          already addresses.
+      - id: d
+        text: "Switch to Global Accelerator for the whole site"
+        correct: false
+        correction: >
+          It would give up caching entirely for a site you have just made
+          cacheable, at a per-gigabyte premium. Global Accelerator is for
+          non-HTTP traffic, static IPs, or fast Region failover.
+
+  - id: attack
+    kind: choice
+    title: The credential stuffing attack
+    body: >
+      Thousands of rotating addresses are hitting the login endpoint. Some of
+      the legitimate traffic comes from large corporate networks behind shared
+      NAT. What do you deploy?
+    options:
+      - id: a
+        text: "A rate-based WAF rule scoped to the login path, with a CAPTCHA action"
+        correct: true
+        correction: >
+          Right on all three counts. It works on behaviour rather than identity,
+          so rotating addresses do not help the attacker. Scoping to /login
+          leaves normal browsing untouched. And a CAPTCHA rather than a block
+          means a corporate NAT that trips the limit gets a challenge rather
+          than a locked door.
+      - id: b
+        text: "An IP set blocking the attacking addresses"
+        correct: false
+        correction: >
+          Thousands of rotating addresses means a list you are permanently
+          behind. IP sets suit a small, stable set of known-bad sources.
+      - id: c
+        text: "Geo-blocking the countries the traffic originates from"
+        correct: false
+        correction: >
+          It blocks legitimate users in those countries and is trivially
+          defeated by a VPN — a speed bump rather than a wall.
+      - id: d
+        text: "A rate-based rule across the whole distribution, blocking on breach"
+        correct: false
+        correction: >
+          A page load makes many requests, so a limit set for login attempts
+          would block normal browsing — and an outright block would lock out
+          every user behind a shared corporate NAT.
+
+  - id: takeaway
+    kind: takeaway
+    title: What changed
+    body: >
+      A private origin so the controls are on the only path in, a cache key
+      that permits caching, and a rate limit that targets behaviour rather than
+      addresses. The transfer bill fell twice — once from the cheaper CloudFront
+      rate, again from the hit rate. Below is the configuration.
+    snippet:
+      lang: yaml
+      filename: distribution.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: Public site — private origin, narrow cache key, scoped rate limit.
+
+        Resources:
+          # OAC lets CloudFront read a bucket that stays private.
+          # Block Public Access remains on.
+          OriginAccessControl:
+            Type: AWS::CloudFront::OriginAccessControl
+            Properties:
+              OriginAccessControlConfig:
+                Name: assets-oac
+                OriginAccessControlOriginType: s3
+                SigningBehavior: always
+                SigningProtocol: sigv4
+
+          # Forward nothing by default. Every added value needs a reason,
+          # and "the response differs when this changes" is the only one.
+          StaticCachePolicy:
+            Type: AWS::CloudFront::CachePolicy
+            Properties:
+              CachePolicyConfig:
+                Name: static-assets
+                DefaultTTL: 31536000       # safe: filenames are content-hashed
+                MaxTTL: 31536000
+                MinTTL: 31536000
+                ParametersInCacheKeyAndForwardedToOrigin:
+                  EnableAcceptEncodingGzip: true
+                  EnableAcceptEncodingBrotli: true
+                  HeadersConfig:    { HeaderBehavior: none }
+                  CookiesConfig:    { CookieBehavior: none }   # the 4% fix
+                  QueryStringsConfig: { QueryStringBehavior: none }
+
+          # Normalise before the cache is consulted: campaign links otherwise
+          # create one entry per URL variant for identical bytes.
+          NormaliseKey:
+            Type: AWS::CloudFront::Function
+            Properties:
+              Name: normalise-cache-key
+              FunctionConfig:
+                Runtime: cloudfront-js-2.0
+                Comment: Strip tracking parameters and sort the rest
+              AutoPublish: true
+              FunctionCode: |
+                function handler(event) {
+                  var qs = event.request.querystring;
+                  ['utm_source','utm_medium','utm_campaign','fbclid','gclid']
+                    .forEach(function (k) { delete qs[k]; });
+                  var sorted = {};
+                  Object.keys(qs).sort().forEach(function (k) { sorted[k] = qs[k]; });
+                  event.request.querystring = sorted;
+                  return event.request;
+                }
+
+          # Behaviour, not identity. Scoped to the path being abused, and a
+          # challenge rather than a block so a shared NAT is not locked out.
+          WebAcl:
+            Type: AWS::WAFv2::WebACL
+            Properties:
+              Scope: CLOUDFRONT
+              DefaultAction: { Allow: {} }
+              VisibilityConfig:
+                SampledRequestsEnabled: true
+                CloudWatchMetricsEnabled: true
+                MetricName: site-acl
+              Rules:
+                - Name: LoginRateLimit
+                  Priority: 1
+                  Action: { Captcha: {} }
+                  Statement:
+                    RateBasedStatement:
+                      Limit: 100
+                      AggregateKeyType: IP
+                      ScopeDownStatement:
+                        ByteMatchStatement:
+                          SearchString: /login
+                          FieldToMatch: { UriPath: {} }
+                          PositionalConstraint: STARTS_WITH
+                          TextTransformations:
+                            - { Priority: 0, Type: LOWERCASE }
+                  VisibilityConfig:
+                    SampledRequestsEnabled: true
+                    CloudWatchMetricsEnabled: true
+                    MetricName: LoginRateLimit
+
+                # Count first. Read a week of samples. Then block.
+                - Name: CommonRuleSet
+                  Priority: 2
+                  OverrideAction: { Count: {} }
+                  Statement:
+                    ManagedRuleGroupStatement:
+                      VendorName: AWS
+                      Name: AWSManagedRulesCommonRuleSet
+                  VisibilityConfig:
+                    SampledRequestsEnabled: true
+                    CloudWatchMetricsEnabled: true
+                    MetricName: CommonRuleSet

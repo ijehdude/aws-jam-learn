@@ -1,0 +1,986 @@
+# Module 8 — Automation.
+
+- id: auto-replacement-01
+  type: scenario
+  module: automation
+  domain: resilient
+  concepts: [change-set, cloudformation]
+  difficulty: hard
+  stem: >
+    A change set on a production stack reports the RDS instance with Action
+    "Modify" and Replacement "True". What does that mean, and what do you do?
+  options:
+    - id: a
+      text: "The database will be destroyed and recreated empty — stop and find which property forced it"
+      correct: true
+      why: >
+        The Action is Modify because the logical resource stays in the
+        template, but Replacement True means the physical resource is replaced.
+        For a database that is data loss, not a configuration change.
+    - id: b
+      text: "Modify means an in-place change, so it is safe to execute"
+      correct: false
+      why: >
+        Action describes what happens to the template entry. Replacement
+        describes what happens to the actual resource, and it is the field that
+        matters here.
+      constraint_flip: >
+        Action Modify with Replacement False genuinely is an in-place change and
+        is safe to execute — which is why reading only the Action column is
+        such an easy and expensive habit.
+    - id: c
+      text: "Replacement is brief, so schedule it in a maintenance window"
+      correct: false
+      why: >
+        Replacement is not slow, it is destructive. The new instance starts
+        empty, and a maintenance window does not change that.
+      constraint_flip: >
+        A maintenance window is the right response to a change that causes a
+        brief interruption — an engine version upgrade on a Multi-AZ instance,
+        for example.
+    - id: d
+      text: "Add DeletionPolicy Retain so the old instance survives"
+      correct: false
+      why: >
+        DeletionPolicy governs stack deletion. The property for replacement is
+        UpdateReplacePolicy, and retaining an orphan does not help the new
+        empty instance the application is now pointed at.
+      constraint_flip: >
+        UpdateReplacePolicy Snapshot is exactly the right safety net to have in
+        place *before* this situation arises — it means the replacement at
+        least leaves a recoverable snapshot behind.
+  explanation: >
+    Three replacement values are worth memorising. Never is safe. Always means a
+    new resource every time. Conditionally is the dangerous one, because it
+    depends on other properties and looks safe until it is not.
+  reference:
+    - label: "Updating stacks using change sets"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets.html"
+  variants: 2
+
+- id: auto-drift-02
+  type: mcq
+  module: automation
+  domain: secure
+  concepts: [stack-drift, cloudformation, iac]
+  difficulty: medium
+  stem: >
+    During an outage an engineer widens a security group rule in the console to
+    restore service. The infrastructure is managed by CloudFormation. What must
+    happen before the incident is closed?
+  options:
+    - id: a
+      text: "The change is reflected in the template, or the next deploy may silently revert it"
+      correct: true
+      why: >
+        CloudFormation deploys the template's desired state. A hand-made change
+        it does not know about is drift, and the next update can overwrite it —
+        reopening the outage when nobody is watching.
+    - id: b
+      text: "The change is documented in the incident report, which is sufficient"
+      correct: false
+      why: >
+        A document does not survive a deployment. The template is what
+        CloudFormation reads.
+      constraint_flip: >
+        Documentation is the right and sufficient artifact for a change made
+        *to* the template — there the commit is the record, and the incident
+        report explains why.
+    - id: c
+      text: "Drift detection is run, which reconciles the stack automatically"
+      correct: false
+      why: >
+        Drift detection reports the difference. It does not resolve it in
+        either direction.
+      constraint_flip: >
+        Drift detection is exactly the right scheduled control to catch changes
+        nobody remembered to bring back — which is why running it nightly turns
+        archaeology into a pull request.
+    - id: d
+      text: "The stack is deleted and recreated from the template"
+      correct: false
+      why: >
+        That would destroy the production environment to fix a one-line
+        difference.
+      constraint_flip: >
+        Delete and recreate is a reasonable procedure for a *non-production*
+        environment, and doing it periodically is how you discover the manual
+        steps nobody documented.
+  explanation: >
+    Fixing production by hand during an incident is correct. The work is not
+    finished until the change is back in the template, because otherwise the
+    repair has a hidden expiry date.
+  reference:
+    - label: "Detecting stack drift"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html"
+  variants: 2
+
+- id: auto-noecho-03
+  type: mcq
+  module: automation
+  domain: secure
+  concepts: [template-anatomy, secrets-manager, parameter-store]
+  difficulty: medium
+  stem: >
+    A template passes a database password as a Parameter with NoEcho set to
+    true. What is wrong with that?
+  options:
+    - id: a
+      text: "The value still travels through the pipeline and stack history — use a dynamic reference instead"
+      correct: true
+      why: >
+        NoEcho masks the value in the console and in API output. It is still
+        supplied on every update, so it exists in the pipeline, in whatever CI
+        logs handled it, and in whoever's terminal history.
+    - id: b
+      text: "Nothing — NoEcho means the value is never stored or displayed"
+      correct: false
+      why: >
+        NoEcho controls display, not storage or transmission. It is a masking
+        feature, not a secrets feature.
+      constraint_flip: >
+        NoEcho is genuinely the right tool for a value that is sensitive but not
+        secret — an internal hostname you would rather not have appear in a
+        screenshot.
+    - id: c
+      text: "Parameters cannot hold strings longer than 64 characters"
+      correct: false
+      why: >
+        There is no such limit that would apply here, and length is not the
+        issue.
+      constraint_flip: >
+        Parameter length limits do matter for a genuinely large value — a
+        certificate body, for instance, which belongs in Parameter Store or
+        ACM rather than in a template parameter.
+    - id: d
+      text: "The password should be hardcoded in the template and the template encrypted"
+      correct: false
+      why: >
+        A hardcoded secret in a versioned file is worse in every respect,
+        encrypted repository or not.
+      constraint_flip: >
+        Encrypting the artifact is a reasonable defence for something that
+        genuinely must travel with it — a signed licence file — and even then a
+        reference is better.
+  explanation: >
+    Dynamic references resolve at deploy time:
+    {{resolve:secretsmanager:prod/db:SecretString:password}}. The secret never
+    enters the template, the parameter list or the pipeline.
+  reference:
+    - label: "Dynamic references"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/dynamic-references.html"
+  variants: 2
+
+- id: auto-param-vs-secrets-04
+  type: tradeoff
+  module: automation
+  domain: cost
+  concepts: [parameter-store, secrets-manager]
+  difficulty: medium
+  priority: cost
+  stem: >
+    A team needs to store 400 configuration values — log levels, feature flags,
+    endpoint URLs — none of which require automatic rotation. Cost is the
+    priority.
+  options:
+    - id: a
+      text: "Parameter Store standard parameters"
+      correct: true
+      why: >
+        Standard parameters are free, versioned, and addressable by path. With
+        no rotation requirement there is nothing Secrets Manager would add.
+    - id: b
+      text: "Secrets Manager, because configuration should be treated as sensitive"
+      correct: false
+      why: >
+        Secrets Manager charges per secret per month. Four hundred entries is a
+        recurring bill for rotation nobody needs.
+      constraint_flip: >
+        Secrets Manager is right the moment one of those values is a database
+        credential that must rotate — there the native rotation is exactly what
+        you are paying for.
+    - id: c
+      text: "Environment variables set in the launch template"
+      correct: false
+      why: >
+        Changing a value would mean a stack update and a fleet roll, for a log
+        level.
+      constraint_flip: >
+        Launch template environment variables are right for values that
+        genuinely are part of the immutable image contract — the environment
+        name, the region.
+    - id: d
+      text: "A configuration file in S3, read at startup"
+      correct: false
+      why: >
+        Workable, and you now own versioning, access control granularity and
+        change notification that Parameter Store provides.
+      constraint_flip: >
+        An S3 configuration file is right when the config is large or
+        structured — a several-megabyte ruleset that would not fit sensibly as
+        individual parameters.
+  explanation: >
+    Rotation is the deciding question. If nothing must rotate automatically,
+    Parameter Store does the job at no cost. Paying for Secrets Manager buys
+    rotation you are not using.
+  reference:
+    - label: "Parameter Store"
+      url: "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-parameter-store.html"
+  variants: 2
+
+- id: auto-session-manager-05
+  type: scenario
+  module: automation
+  domain: secure
+  concepts: [session-manager, systems-manager]
+  difficulty: medium
+  stem: >
+    An auditor asks you to prove who accessed a production instance last month
+    and what they did. The fleet uses SSH keys distributed to engineers through
+    a bastion host. What is the honest answer?
+  options:
+    - id: a
+      text: "You cannot fully answer it — Session Manager would, through IAM identity and session logs"
+      correct: true
+      why: >
+        SSH is not an AWS API call, so CloudTrail never records it. Auth logs
+        on the bastion identify a key rather than a person, and record nothing
+        about what was typed afterwards.
+    - id: b
+      text: "CloudTrail records every SSH session to the bastion"
+      correct: false
+      why: >
+        CloudTrail records AWS API calls. An SSH connection is neither an API
+        call nor visible to it.
+      constraint_flip: >
+        CloudTrail does record the bastion's own lifecycle — who launched it,
+        who changed its security group — which is useful and is a different
+        question from who logged in.
+    - id: c
+      text: "The bastion's auth logs identify the engineer"
+      correct: false
+      why: >
+        They identify the key, which is not the same as the person, and only if
+        the logs were shipped somewhere immutable before the instance was
+        replaced.
+      constraint_flip: >
+        Auth logs become adequate evidence when each engineer has a uniquely
+        attributed certificate and the logs stream to an immutable store — a
+        real design, and considerably more work than Session Manager.
+    - id: d
+      text: "VPC Flow Logs show which source addresses connected on port 22"
+      correct: false
+      why: >
+        Flow logs show that a connection happened between two addresses. They
+        identify neither the person nor the actions.
+      constraint_flip: >
+        Flow logs are exactly right for the different question of whether
+        something was reachable at all — confirming a security group is
+        dropping traffic.
+  explanation: >
+    Session Manager authenticates through IAM, so the identity is a person;
+    records the connection in CloudTrail; and can stream the full session
+    transcript to S3 or CloudWatch Logs. It also removes the inbound port, the
+    key material and the bastion.
+  reference:
+    - label: "Session Manager"
+      url: "https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html"
+  variants: 2
+
+- id: auto-stack-composition-06
+  type: mcq
+  module: automation
+  domain: resilient
+  concepts: [stack-set, nested-stack, cloudformation]
+  difficulty: medium
+  stem: >
+    A security baseline — CloudTrail, Config, a logging bucket and a set of
+    roles — must exist identically in all 40 accounts in an organisation. What
+    deploys it?
+  options:
+    - id: a
+      text: "A StackSet targeting the organisational units"
+      correct: true
+      why: >
+        StackSets deploy the same stack across many accounts and Regions from
+        one place, with staged rollout and a failure tolerance, and new
+        accounts can be enrolled automatically.
+    - id: b
+      text: "A nested stack in each account's main template"
+      correct: false
+      why: >
+        Nested stacks compose templates within one environment. There would
+        still be 40 separate deployments to keep in step.
+      constraint_flip: >
+        Nested stacks are right when one environment instantiates the same
+        pattern several times — three identical service stacks inside one
+        account.
+    - id: c
+      text: "A shared template that each team deploys into their own account"
+      correct: false
+      why: >
+        It relies on 40 teams deploying the same version at the same time,
+        which is exactly the consistency problem being solved.
+      constraint_flip: >
+        A shared template teams deploy themselves is right for an optional
+        paved road — a pattern you want teams to adopt rather than a baseline
+        you require.
+    - id: d
+      text: "An SCP requiring the resources to exist"
+      correct: false
+      why: >
+        SCPs restrict what may be done. They cannot create anything.
+      constraint_flip: >
+        An SCP is exactly the right *companion* — deploy the baseline with a
+        StackSet, then use an SCP to deny deleting CloudTrail so it cannot be
+        undone locally.
+  explanation: >
+    Nested stacks compose within an environment; StackSets replicate across
+    accounts. Pair a StackSet with an SCP so the baseline is both deployed and
+    undeletable.
+  reference:
+    - label: "AWS CloudFormation StackSets"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/what-is-cfnstacksets.html"
+  variants: 2
+
+- id: auto-rollback-failed-07
+  type: mcq
+  module: automation
+  domain: resilient
+  concepts: [cloudformation, stack-drift]
+  difficulty: hard
+  stem: >
+    A stack update fails and the stack ends in UPDATE_ROLLBACK_FAILED. What
+    does that state mean?
+  options:
+    - id: a
+      text: "The rollback itself could not complete, and the stack needs manual intervention"
+      correct: true
+      why: >
+        Usually something was changed or deleted outside CloudFormation, so the
+        rollback tried to restore a resource that no longer matches. You resume
+        with continue-update-rollback, optionally skipping the resources that
+        cannot be restored.
+    - id: b
+      text: "The update failed but the stack is safely back at its previous state"
+      correct: false
+      why: >
+        That is UPDATE_ROLLBACK_COMPLETE. The FAILED variant specifically means
+        the rollback did not finish.
+      constraint_flip: >
+        UPDATE_ROLLBACK_COMPLETE is the state you are describing, and it is the
+        normal, healthy outcome of a failed update — worth distinguishing,
+        because one needs a human and the other does not.
+    - id: c
+      text: "The stack must be deleted and recreated"
+      correct: false
+      why: >
+        Deletion is a last resort and would destroy the environment. The state
+        is recoverable.
+      constraint_flip: >
+        Delete and recreate is genuinely the fastest path for a *development*
+        stack in this state, where the environment is disposable.
+    - id: d
+      text: "CloudFormation is waiting for a manual approval to proceed"
+      correct: false
+      why: >
+        CloudFormation has no approval gate. It is blocked, not waiting.
+      constraint_flip: >
+        Manual approval gates exist in the surrounding pipeline — CodePipeline
+        or similar — which is where a human decision before a production deploy
+        belongs.
+  explanation: >
+    UPDATE_ROLLBACK_FAILED is the one stack state that always needs a human,
+    and drift is nearly always the cause. It is a good argument for nightly
+    drift detection.
+  reference:
+    - label: "Continue rolling back an update"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-continueupdaterollback.html"
+  variants: 2
+
+- id: auto-env-parity-08
+  type: tradeoff
+  module: automation
+  domain: resilient
+  concepts: [iac, cloudformation, stack-drift]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    Staging and production have drifted apart over eighteen months and nobody
+    knows which is authoritative. Reducing ongoing operational burden is the
+    priority.
+  options:
+    - id: a
+      text: "Rebuild staging from the production template with a staging parameter file"
+      correct: true
+      why: >
+        One template with two parameter files makes the environments match by
+        construction rather than by discipline. The rebuild also surfaces every
+        manual step nobody documented.
+    - id: b
+      text: "Document the differences in a spreadsheet reviewed monthly"
+      correct: false
+      why: >
+        It records the problem rather than removing it, and the spreadsheet is
+        out of date within a fortnight.
+      constraint_flip: >
+        A documented difference register is reasonable for differences that are
+        *deliberate and permanent* — a compliance control that exists only in
+        production.
+    - id: c
+      text: "Update the staging template to match production as it stands today"
+      correct: false
+      why: >
+        It preserves whatever accidental state production has accumulated,
+        including things nobody chose, and leaves two templates to keep in step.
+      constraint_flip: >
+        Importing production's current state is the right first move when
+        production was never under CloudFormation at all — you have to start
+        from what exists.
+    - id: d
+      text: "Add drift detection to both stacks and review the reports"
+      correct: false
+      why: >
+        Drift detection compares each stack with its own template. It cannot
+        tell you the two templates differ from each other.
+      constraint_flip: >
+        Drift detection is exactly the control that stops this recurring once
+        the environments share a template — which makes it the right second
+        step rather than the first.
+  explanation: >
+    One template, many parameter files. If a difference cannot be expressed as
+    a parameter, it is a difference worth arguing about rather than accepting.
+  reference:
+    - label: "CloudFormation best practices"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/best-practices.html"
+  variants: 2
+
+- id: auto-silent-automation-09
+  type: scenario
+  module: automation
+  domain: resilient
+  concepts: [systems-manager, iac]
+  difficulty: hard
+  stem: >
+    An auto-remediation function that closes public S3 buckets has not been
+    invoked in three months. What does that tell you, and what would you change?
+  options:
+    - id: a
+      text: "Nothing conclusive — emit a heartbeat when it evaluates and finds nothing, then alarm on the heartbeat's absence"
+      correct: true
+      why: >
+        Zero invocations is what a working guardrail and a broken one both look
+        like. Making "I ran and found nothing" an explicit signal removes the
+        ambiguity.
+    - id: b
+      text: "The guardrail is working and nothing has been misconfigured"
+      correct: false
+      why: >
+        That is one of two explanations, and the evidence cannot distinguish
+        between them.
+      constraint_flip: >
+        This conclusion is sound once a heartbeat exists — then silence on the
+        remediation metric alongside a healthy heartbeat genuinely does mean
+        nothing has been misconfigured.
+    - id: c
+      text: "The Config rule is misconfigured and should be reviewed"
+      correct: false
+      why: >
+        Possibly, and jumping to a cause without evidence. The rule might be
+        fine and the target might be broken.
+      constraint_flip: >
+        Reviewing the rule is the right next step once the heartbeat shows the
+        evaluation is not happening at all.
+    - id: d
+      text: "The function should be invoked on a schedule to prove it still works"
+      correct: false
+      why: >
+        A scheduled invocation with nothing to fix tests the trigger rather than
+        the detection, and adds a code path that runs against production for no
+        reason.
+      constraint_flip: >
+        Deliberately creating a non-compliant resource in a sandbox on a
+        schedule is a genuinely good test of the whole chain — a canary for the
+        guardrail rather than a heartbeat from it.
+  explanation: >
+    An automation that quietly stopped is worse than none, because the team has
+    stopped watching for the thing it handled. Alarm on the absence of the
+    heartbeat, not on the absence of remediations.
+  reference:
+    - label: "AWS Config remediation"
+      url: "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html"
+  variants: 2
+
+- id: auto-deletion-policy-10
+  type: mcq
+  module: automation
+  domain: resilient
+  concepts: [template-anatomy, cloudformation]
+  difficulty: medium
+  stem: >
+    Which policy protects data when a property change forces CloudFormation to
+    replace a resource, rather than when the stack is deleted?
+  options:
+    - id: a
+      text: "UpdateReplacePolicy"
+      correct: true
+      why: >
+        DeletionPolicy covers stack deletion. UpdateReplacePolicy covers the far
+        more common case where a property change forces replacement.
+    - id: b
+      text: "DeletionPolicy"
+      correct: false
+      why: >
+        It governs what happens when the stack or the resource is deleted, not
+        when it is replaced during an update.
+      constraint_flip: >
+        DeletionPolicy Retain is exactly right for a bucket or table whose loss
+        would be an incident regardless of what happens to the stack — and both
+        policies are usually set together.
+    - id: c
+      text: "A stack policy denying updates to that resource"
+      correct: false
+      why: >
+        A stack policy blocks the update entirely rather than protecting the
+        data through it, which turns a data question into a deployment failure.
+      constraint_flip: >
+        A stack policy is the right control when a resource genuinely must not
+        be modified by a routine deploy — a production database during a
+        freeze period.
+    - id: d
+      text: "Termination protection on the stack"
+      correct: false
+      why: >
+        Termination protection prevents the stack being deleted. It has no
+        effect on resources replaced during an update.
+      constraint_flip: >
+        Termination protection is worth enabling on every production stack —
+        it is protection against a different mistake entirely.
+  explanation: >
+    Set both. DeletionPolicy for the stack going away, UpdateReplacePolicy for
+    a resource being swapped underneath you. The second is the one people miss.
+  reference:
+    - label: "UpdateReplacePolicy attribute"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-attribute-updatereplacepolicy.html"
+  variants: 2
+
+- id: auto-export-lock-11
+  type: scenario
+  module: automation
+  domain: resilient
+  concepts: [cloudformation, nested-stack]
+  difficulty: hard
+  stem: >
+    A change to the shared network stack is refused with an error about an
+    exported output being in use. Six other stacks import its subnet ids. What
+    is happening?
+  options:
+    - id: a
+      text: "An exported value cannot change while another stack imports it — the importers must be updated first"
+      correct: true
+      why: >
+        Exports create a hard dependency in the direction opposite to intuition:
+        the exporting stack becomes unable to change the value, or delete the
+        resource, until every importer has stopped using it.
+    - id: b
+      text: "The network stack is in a failed state and must be rolled back first"
+      correct: false
+      why: >
+        The error is specifically about the export being in use, which is a
+        dependency rather than a state problem.
+      constraint_flip: >
+        A stack in ROLLBACK_FAILED genuinely does block further updates, and it
+        produces a different and clearly stated error.
+    - id: c
+      text: "Cross-stack references require the stacks to be in the same Region and this one is not"
+      correct: false
+      why: >
+        Exports are Region-scoped, and a cross-Region import would fail at
+        import time rather than blocking a change to the exporter.
+      constraint_flip: >
+        The Region constraint is exactly why Systems Manager parameters are
+        often preferred over exports for cross-Region sharing.
+    - id: d
+      text: "The importing stacks need to be deleted and recreated"
+      correct: false
+      why: >
+        They need to stop importing the value — usually by switching to a
+        parameter or a Systems Manager lookup — not to be destroyed.
+      constraint_flip: >
+        Deleting importers first is the correct sequence when you genuinely are
+        decommissioning them, which is when this constraint stops being an
+        obstacle and starts being a safety feature.
+  explanation: >
+    Exports trade flexibility for a guarantee. When components change at
+    different rates, passing values through Systems Manager parameters instead
+    keeps the dependency loose.
+  reference:
+    - label: "Exporting stack output values"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-exports.html"
+  variants: 2
+
+- id: auto-cdk-level-12
+  type: mcq
+  module: automation
+  domain: performant
+  concepts: [cdk, cloudformation]
+  difficulty: medium
+  stem: >
+    A team uses an L3 CDK pattern construct to stand up a load-balanced Fargate
+    service in a few lines. What should they do before shipping it?
+  options:
+    - id: a
+      text: "Run cdk synth and read the generated template"
+      correct: true
+      why: >
+        An L3 construct creates a VPC, a cluster, a load balancer, a service and
+        a task definition with defaults nobody on the team chose. Reading the
+        synthesised template is the only way to know what was actually asked for.
+    - id: b
+      text: "Convert it to L1 constructs for full control"
+      correct: false
+      why: >
+        That discards the value of the pattern and produces a much longer file
+        that will be maintained worse.
+      constraint_flip: >
+        Dropping to L1 is right for the specific resource where you need a
+        property the higher-level construct does not expose — mixing levels is
+        normal.
+    - id: c
+      text: "Nothing — L3 constructs are maintained by AWS and follow best practice"
+      correct: false
+      why: >
+        They follow *a* best practice for a general case. Whether it matches
+        your requirements — the VPC's CIDR, whether it is public, the log
+        retention — is still yours to check.
+      constraint_flip: >
+        Trusting the defaults is reasonable for a genuine throwaway prototype,
+        where the cost of reading the template exceeds the cost of being wrong.
+    - id: d
+      text: "Pin the CDK version so the generated template never changes"
+      correct: false
+      why: >
+        Version pinning is good practice and does not tell you what the current
+        version generates.
+      constraint_flip: >
+        Pinning becomes the priority once you have read the template and are
+        happy with it — an unpinned construct library can change your
+        infrastructure on the next npm install.
+  explanation: >
+    The CDK's output is still CloudFormation, so every earlier lesson applies.
+    Reading the synth once per new construct is the habit that prevents
+    infrastructure nobody chose.
+  reference:
+    - label: "AWS CDK constructs"
+      url: "https://docs.aws.amazon.com/cdk/v2/guide/constructs.html"
+  variants: 2
+
+- id: auto-remediation-rules-13
+  type: multi
+  module: automation
+  domain: secure
+  concepts: [systems-manager, iac]
+  difficulty: medium
+  stem: >
+    Select the TWO properties an auto-remediation with write access to
+    production must have.
+  options:
+    - id: a
+      text: "It announces what it changed and why"
+      correct: true
+      why: >
+        A silent change is indistinguishable from a bug. Somebody will
+        eventually spend a day working out why a setting keeps reverting.
+    - id: b
+      text: "Its executions are observable, and its silence is alarmed on"
+      correct: true
+      why: >
+        An automation that quietly stopped running is worse than none, because
+        the team has stopped watching for the thing it handled.
+    - id: c
+      text: "It runs on a fixed schedule rather than in response to events"
+      correct: false
+      why: >
+        Scheduling is orthogonal to safety, and event-driven remediation is
+        usually faster and cheaper.
+      constraint_flip: >
+        A schedule is the right trigger when the condition cannot be detected as
+        an event — a nightly reconciliation against an external system.
+    - id: d
+      text: "It has administrator permissions so it can fix anything it finds"
+      correct: false
+      why: >
+        A remediation with administrator rights is a much larger liability than
+        the misconfiguration it exists to fix.
+      constraint_flip: >
+        Broad permissions are defensible for a break-glass automation invoked
+        deliberately by a human during an incident — with an alarm on its use.
+    - id: e
+      text: "It runs synchronously so the caller can see the result"
+      correct: false
+      why: >
+        Remediation is triggered by an event, not by a caller waiting for a
+        response.
+      constraint_flip: >
+        Synchronous execution matters for a *validation* step in a pipeline,
+        where the deploy genuinely should block on the result.
+  explanation: >
+    Three rules for anything that changes production: it announces itself, it
+    can be undone, and you would know if it stopped. Missing any of the three
+    makes it a liability wearing the costume of a control.
+  reference:
+    - label: "Systems Manager Automation"
+      url: "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-automation.html"
+  variants: 2
+
+- id: auto-patch-report-14
+  type: mcq
+  module: automation
+  domain: secure
+  concepts: [patch-manager, systems-manager]
+  difficulty: easy
+  stem: >
+    What is the main operational value of Patch Manager over a cron job running
+    the package manager?
+  options:
+    - id: a
+      text: "A compliance report answering which instances are missing which patches"
+      correct: true
+      why: >
+        Most estates cannot answer that question at all. Patch Manager produces
+        it as a compliance view across the fleet, per patch group.
+    - id: b
+      text: "It patches faster than a package manager"
+      correct: false
+      why: >
+        It runs the same package manager underneath. Speed is not the
+        difference.
+      constraint_flip: >
+        Speed genuinely matters for a zero-day where the window between
+        disclosure and exploitation is hours — and there the lever is the
+        maintenance window schedule rather than the tool.
+    - id: c
+      text: "It removes the need for a maintenance window"
+      correct: false
+      why: >
+        It schedules the maintenance window. It does not remove the need for one.
+      constraint_flip: >
+        Immutable infrastructure genuinely does remove the maintenance window —
+        you bake a new AMI and roll the fleet instead of patching in place.
+    - id: d
+      text: "It works without the SSM agent installed"
+      correct: false
+      why: >
+        Patch Manager depends on the agent, like every other Systems Manager
+        capability.
+      constraint_flip: >
+        Agentless patching is what you get from replacing instances rather than
+        updating them — the immutable approach, which needs no agent because
+        nothing is patched in place.
+  explanation: >
+    The report is the product. Patching is the easy half; knowing the current
+    state of a fleet, per baseline, is what an auditor asks for and what a cron
+    job cannot produce.
+  reference:
+    - label: "AWS Systems Manager Patch Manager"
+      url: "https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-patch.html"
+  variants: 2
+
+- id: auto-change-set-order-15
+  type: ordering
+  module: automation
+  domain: resilient
+  concepts: [change-set, cloudformation]
+  difficulty: medium
+  stem: >
+    Arrange the steps of a safe production stack update in the order they occur.
+  constraint_flip: >
+    During an active incident this order is wrong. There, fixing production by
+    hand first and bringing the template back into line afterwards is correct —
+    the sequence here optimises for not causing an outage, and incident response
+    optimises for ending one.
+  steps:
+    - id: create
+      text: "Create a change set from the new template"
+      why: >
+        Nothing happens to the stack yet. This is the only step that is free to
+        get wrong.
+    - id: review
+      text: "Review it for anything marked Replacement True"
+      why: >
+        Replacement on a stateful resource means destruction and recreation.
+        This is the step that catches the expensive mistake.
+    - id: execute
+      text: "Execute the change set"
+      why: >
+        Now the stack changes, and CloudFormation will roll back automatically
+        if a resource fails.
+    - id: verify
+      text: "Verify the stack reached UPDATE_COMPLETE"
+      why: >
+        UPDATE_ROLLBACK_COMPLETE means the update failed and was undone —
+        different from success, and easy to miss in a pipeline log.
+    - id: drift
+      text: "Confirm no drift was introduced elsewhere"
+      why: >
+        A successful update can still leave the account differing from the
+        template if something else changed underneath. Nightly detection makes
+        this cheap.
+  explanation: >
+    A change set costs thirty seconds and tells you exactly what will be
+    destroyed. It is the difference between a routine update and an outage
+    caused by a one-line change.
+  reference:
+    - label: "Using change sets"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-using-changesets.html"
+  variants: 0
+
+- id: auto-immutable-16
+  type: tradeoff
+  module: automation
+  domain: resilient
+  concepts: [iac, patch-manager, ami]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    A stateless web fleet behind a load balancer is patched in place monthly by
+    a Run Command job. Reducing ongoing operational effort is the priority.
+  options:
+    - id: a
+      text: "Bake a patched AMI and roll the fleet with an instance refresh"
+      correct: true
+      why: >
+        Every instance becomes identical to the image, rollback is redeploying
+        the previous AMI, and configuration drift between hosts stops being
+        possible.
+    - id: b
+      text: "Keep patching in place, with a longer maintenance window"
+      correct: false
+      why: >
+        Each host accumulates its own history, so after a year "what is on that
+        instance?" has no reliable answer and a failed patch leaves one host
+        different from the rest.
+      constraint_flip: >
+        In-place patching is right for a long-lived stateful host where
+        replacement is genuinely disruptive — a database server or a licensed
+        appliance.
+    - id: c
+      text: "Move the fleet to Fargate so AWS patches it"
+      correct: false
+      why: >
+        A larger change than the requirement asks for, and the container image
+        still needs rebuilding and rolling — the same problem in a different
+        place.
+      constraint_flip: >
+        Moving to Fargate is right when the operational goal is to stop owning
+        instances entirely, and the workload is already containerised.
+    - id: d
+      text: "Enable automatic security updates on each instance"
+      correct: false
+      why: >
+        Unattended upgrades change hosts at unpredictable times without a
+        rollback path, which is the opposite of reducing operational surprise.
+      constraint_flip: >
+        Automatic security updates are a reasonable safety net for a
+        long-lived host that is otherwise rarely touched, where the alternative
+        is not patching at all.
+  explanation: >
+    Immutable infrastructure makes the AMI pipeline the deployment mechanism.
+    That is a real cost, and it buys a fleet where every host is known.
+  reference:
+    - label: "Instance refresh"
+      url: "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-instance-refresh.html"
+  variants: 2
+
+- id: auto-passrole-pipeline-17
+  type: mcq
+  module: automation
+  domain: secure
+  concepts: [iac, cloudformation]
+  difficulty: hard
+  stem: >
+    A deployment pipeline's role has iam:PassRole on Resource "*" so it can hand
+    execution roles to CloudFormation. What does that actually grant?
+  options:
+    - id: a
+      text: "The ability to act as any role in the account, by passing it to a stack it controls"
+      correct: true
+      why: >
+        Passing a privileged existing role to a resource the pipeline defines is
+        full escalation with no iam:Create call at all. The pipeline effectively
+        holds every permission any role in the account holds.
+    - id: b
+      text: "Nothing beyond what the pipeline role itself can do"
+      correct: false
+      why: >
+        That is the assumption PassRole quietly violates. The passed role's
+        permissions, not the pipeline's, apply to what the resource then does.
+      constraint_flip: >
+        This reasoning holds once PassRole is scoped to a path containing only
+        roles no more privileged than the pipeline itself.
+    - id: c
+      text: "Permission to create roles, which should be removed"
+      correct: false
+      why: >
+        PassRole does not create anything. It uses roles that already exist,
+        which is why it is so easy to under-estimate.
+      constraint_flip: >
+        iam:CreateRole is the permission to scrutinise alongside it, and there
+        the control is a permissions boundary rather than a resource scope.
+    - id: d
+      text: "Read access to every role's trust policy"
+      correct: false
+      why: >
+        Reading role definitions is iam:GetRole. PassRole is about handing a
+        role to a service.
+      constraint_flip: >
+        Read access to trust policies is genuinely worth granting for audit
+        tooling — a low-risk permission that is often bundled unnecessarily
+        with much higher ones.
+  explanation: >
+    Scope PassRole to a path the pipeline cannot write to, and add an
+    iam:PassedToService condition so the role can only be handed to the service
+    you intended.
+  reference:
+    - label: "Granting PassRole"
+      url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html"
+  variants: 2
+
+- id: auto-rebuild-test-18
+  type: fill
+  module: automation
+  domain: resilient
+  concepts: [iac, cloudformation, stack-drift]
+  difficulty: easy
+  stem: >
+    Which CloudFormation feature previews exactly what a stack update would
+    add, modify or destroy, before anything happens?
+  unit: feature
+  constraint_flip: >
+    For a brand-new stack there is nothing to compare against, so a change set
+    shows only additions and tells you little. There the equivalent safety net
+    is a deployment into a throwaway account first — the preview is the deploy.
+  answer:
+    accept: ["change set", "change sets", "changeset", "change-set"]
+    placeholder: "a feature name"
+    nearMisses:
+      - value: "drift detection"
+        why: >
+          Drift detection compares the deployed stack with its template. It
+          reports what has already diverged, not what an update would do.
+        constraint_flip: >
+          Drift detection is the right tool when the question is what changed
+          outside CloudFormation — which is the other half of keeping a stack
+          trustworthy.
+      - value: "stack policy"
+        why: >
+          A stack policy blocks updates to protected resources. It prevents
+          rather than previews.
+  explanation: >
+    A change set. It costs thirty seconds, reports Replacement on every
+    resource, and is the single most under-used safety feature in
+    CloudFormation.
+  reference:
+    - label: "Using change sets"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-using-changesets.html"
+  variants: 2

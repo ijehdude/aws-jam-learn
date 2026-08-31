@@ -1,0 +1,976 @@
+# Module 6 — Database Services.
+
+- id: db-multiaz-vs-replica-01
+  type: scenario
+  module: databases
+  domain: performant
+  concepts: [multi-az, read-replica, rds]
+  difficulty: easy
+  stem: >
+    A database runs at 90% CPU every evening. Investigation shows 85% of the
+    queries come from a reporting dashboard doing reads. What do you add?
+  options:
+    - id: a
+      text: "A read replica, with the dashboard pointed at it"
+      correct: true
+      why: >
+        It moves the 85% off the writer entirely, and reporting is exactly the
+        traffic that tolerates a few seconds of replication lag.
+    - id: b
+      text: "Multi-AZ, so the load is shared across two Availability Zones"
+      correct: false
+      why: >
+        A Multi-AZ standby serves no traffic at all. It would add cost and
+        change the CPU graph not at all.
+      constraint_flip: >
+        Multi-AZ is exactly right for the separate problem this database also
+        has — a failure currently means an outage, and the standby is what
+        fixes that.
+    - id: c
+      text: "A larger instance class"
+      correct: false
+      why: >
+        It buys time proportional to what you spend, and leaves reporting and
+        checkout competing for one instance.
+      constraint_flip: >
+        A larger instance is the right answer when the load is
+        write-dominated, where a read replica cannot help and vertical scaling
+        is the only lever short of re-architecting.
+    - id: d
+      text: "ElastiCache in front of the database"
+      correct: false
+      why: >
+        A cache helps when the same rows are read repeatedly. A reporting
+        dashboard usually issues varied analytical queries, which cache poorly.
+      constraint_flip: >
+        A cache is the cheaper answer when the reads are repetitive — the same
+        catalogue rows on every page load — where it removes the queries
+        instead of redistributing them.
+  explanation: >
+    Multi-AZ buys availability; read replicas buy read throughput. Merging the
+    two is the most common and most expensive confusion in this module.
+  reference:
+    - label: "Working with read replicas"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html"
+  variants: 3
+
+- id: db-multiaz-connections-02
+  type: mcq
+  module: databases
+  domain: resilient
+  concepts: [multi-az, rds]
+  difficulty: medium
+  stem: >
+    An RDS Multi-AZ database fails over. The application uses the cluster's
+    normal endpoint. What does the application experience?
+  options:
+    - id: a
+      text: "Existing connections drop and must be re-established; the endpoint name is unchanged"
+      correct: true
+      why: >
+        Failover repoints DNS to the promoted standby, so the name still
+        works. Connections are to the old instance and are lost, which is why
+        reconnect logic matters.
+    - id: b
+      text: "Nothing — connections are transparently migrated to the standby"
+      correct: false
+      why: >
+        There is no connection migration. The standby is a different instance
+        with no knowledge of in-flight sessions.
+      constraint_flip: >
+        Something close to this exists with RDS Proxy, which holds the
+        connection to the application while re-establishing its own to the
+        database — which is precisely why Proxy is recommended for
+        failover-sensitive applications.
+    - id: c
+      text: "The endpoint changes and the application must be reconfigured"
+      correct: false
+      why: >
+        Keeping the endpoint stable is the main operational benefit of
+        Multi-AZ. Reconfiguration is never required.
+      constraint_flip: >
+        The endpoint really does change when you *promote a read replica*,
+        which is a manual operation and a different mechanism entirely.
+    - id: d
+      text: "Writes fail until a manual promotion is performed"
+      correct: false
+      why: >
+        Multi-AZ failover is automatic. Manual promotion is what read replicas
+        require.
+      constraint_flip: >
+        Manual promotion is exactly the process for a read replica used as a
+        disaster recovery target — which is why a replica is not a substitute
+        for Multi-AZ.
+  explanation: >
+    Multi-AZ gives an automatic, DNS-based failover in roughly 60 to 120
+    seconds. It does not preserve connections, so an application without
+    reconnect logic still has an outage — a shorter one.
+  reference:
+    - label: "Multi-AZ deployments"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html"
+  variants: 2
+
+- id: db-replica-lag-03
+  type: scenario
+  module: databases
+  domain: performant
+  concepts: [read-replica, rds]
+  difficulty: hard
+  stem: >
+    After adding a read replica and routing all reads to it, users report that
+    updating their profile appears to do nothing — the change is missing when
+    the page reloads, then present a few seconds later. What is happening?
+  options:
+    - id: a
+      text: "The read after the write is served by the replica, which has not received it yet"
+      correct: true
+      why: >
+        Replication to a read replica is asynchronous. A read immediately
+        after a write can reach a replica that has not applied it, so the user
+        sees their own change missing.
+    - id: b
+      text: "The write is failing silently and succeeding on a retry"
+      correct: false
+      why: >
+        A silent failure would not resolve itself into correct data seconds
+        later without a further write.
+      constraint_flip: >
+        Silent write failure is worth suspecting when the data never appears
+        at all — usually a swallowed exception or a transaction never
+        committed.
+    - id: c
+      text: "The replica is in a different Availability Zone, adding latency"
+      correct: false
+      why: >
+        Cross-zone latency is a millisecond or two. It cannot account for data
+        being absent and then present.
+      constraint_flip: >
+        Cross-zone latency does matter for chatty applications making many
+        sequential round trips — a performance issue rather than a correctness
+        one.
+    - id: d
+      text: "The connection pool is exhausted, so reads are queued"
+      correct: false
+      why: >
+        Exhaustion produces timeouts and errors, not stale-but-valid data.
+      constraint_flip: >
+        Pool exhaustion is the right diagnosis when the symptom is intermittent
+        timeouts under load — and RDS Proxy is the usual remedy.
+  explanation: >
+    Read-your-own-writes must go to the primary. Send only lag-tolerant traffic
+    — reporting, search, analytics — to replicas, and alarm on ReplicaLag.
+  reference:
+    - label: "Read replica considerations"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.html"
+  variants: 2
+
+- id: db-aurora-endpoint-04
+  type: mcq
+  module: databases
+  domain: resilient
+  concepts: [aurora, multi-az]
+  difficulty: medium
+  stem: >
+    An application is configured with an Aurora writer instance's own instance
+    endpoint. What happens after a failover?
+  options:
+    - id: a
+      text: "Writes fail, because that endpoint now names an instance that has become a reader"
+      correct: true
+      why: >
+        An instance endpoint names one specific instance and does not follow
+        the writer role. After failover that instance is a replica, so writes
+        return a read-only connection error.
+    - id: b
+      text: "Nothing — instance endpoints follow the writer role automatically"
+      correct: false
+      why: >
+        Only the cluster endpoint follows the writer role. That is what
+        distinguishes it.
+      constraint_flip: >
+        This is an accurate description of the *cluster* endpoint, which is
+        exactly what the application should have been configured with.
+    - id: c
+      text: "The application is load-balanced across all replicas"
+      correct: false
+      why: >
+        That describes the reader endpoint, which is a third distinct endpoint
+        for read traffic.
+      constraint_flip: >
+        The reader endpoint is the right target for read-only workloads, and
+        using it is how you spread reporting queries across replicas.
+    - id: d
+      text: "Aurora rejects the connection until the cluster stabilises"
+      correct: false
+      why: >
+        The connection succeeds. It reaches a healthy instance that happens to
+        be read-only, which is why the failure is confusing.
+      constraint_flip: >
+        Connections genuinely are refused during the brief failover window
+        itself — a few seconds, distinct from the persistent write failure
+        described here.
+  explanation: >
+    Aurora has four endpoint types and only the cluster endpoint follows the
+    writer. An instance endpoint in application configuration is a defect
+    waiting for the next failover.
+  reference:
+    - label: "Aurora endpoints"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.Endpoints.html"
+  variants: 2
+
+- id: db-hot-partition-05
+  type: scenario
+  module: databases
+  domain: performant
+  concepts: [partition-key, dynamodb, capacity-mode]
+  difficulty: hard
+  stem: >
+    A DynamoDB events table uses the event date as its partition key. It
+    throttles every day, although it is provisioned for 40,000 write units and
+    consumed capacity stays well below that. What is the fix?
+  options:
+    - id: a
+      text: "Add a shard suffix to the partition key so writes spread across partitions"
+      correct: true
+      why: >
+        Every write on a given day lands on one key and therefore one
+        partition, which is capped at 1,000 write units per second regardless
+        of the table total. A suffix spreads the same logical key across
+        several partitions.
+    - id: b
+      text: "Increase provisioned write capacity further"
+      correct: false
+      why: >
+        The table already has capacity; one partition does not. No table-level
+        number changes a per-partition ceiling.
+      constraint_flip: >
+        Raising capacity is the right fix when consumed capacity is genuinely
+        at the provisioned ceiling and spread evenly — the ordinary case of a
+        table that has simply outgrown its provisioning.
+    - id: c
+      text: "Switch the table to on-demand capacity mode"
+      correct: false
+      why: >
+        On-demand removes capacity planning, not the per-partition limit. It
+        would throttle identically and cost more.
+      constraint_flip: >
+        On-demand is right when the traffic is unpredictable and spread across
+        many partition keys — where the problem is forecasting, not
+        concentration.
+    - id: d
+      text: "Add a global secondary index on the event date"
+      correct: false
+      why: >
+        An index on the same low-cardinality attribute reproduces the same hot
+        partition, and adds write cost.
+      constraint_flip: >
+        A GSI is right when the problem is a query the table's key cannot
+        serve — a read-path problem rather than a write-concentration one.
+  explanation: >
+    A single partition caps at roughly 3,000 read units and 1,000 write units
+    per second. Throttling far below provisioned capacity is the signature of a
+    hot partition, and the remedy is always key design.
+  reference:
+    - label: "Designing partition keys"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-partition-key-design.html"
+  variants: 2
+
+- id: db-partition-limit-06
+  type: fill
+  module: databases
+  domain: performant
+  concepts: [partition-key, dynamodb]
+  difficulty: hard
+  stem: >
+    How many write capacity units per second can a single DynamoDB partition
+    sustain?
+  unit: WCU per second
+  constraint_flip: >
+    The read limit for the same partition is 3,000 RCU — three times higher,
+    because a read is cheaper to serve than a durable write. If a question is
+    about read throttling rather than write throttling, the ceiling you are
+    reasoning against is the other number.
+  answer:
+    accept: ["1000", "1,000", "one thousand"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "3000"
+        why: >
+          3,000 is the read capacity unit limit for a single partition. The
+          write limit is lower.
+        constraint_flip: >
+          3,000 is the right figure whenever the symptom is read throttling on
+          a hot key rather than write throttling.
+      - value: "40000"
+        why: >
+          40,000 is a table-level default quota in some Regions. Per-partition
+          limits are far lower, which is exactly why hot partitions throttle
+          tables that look well provisioned.
+  explanation: >
+    1,000 write units and 3,000 read units per partition per second. These
+    ceilings are why a table provisioned for tens of thousands of units can
+    still throttle on one key.
+  reference:
+    - label: "DynamoDB service quotas"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html"
+  variants: 2
+
+- id: db-gsi-vs-lsi-07
+  type: mcq
+  module: databases
+  domain: performant
+  concepts: [gsi, lsi, dynamodb]
+  difficulty: medium
+  stem: >
+    A DynamoDB table has been in production for a year. A new feature needs to
+    query items by an attribute that is not the table's partition key. What do
+    you add?
+  options:
+    - id: a
+      text: "A global secondary index"
+      correct: true
+      why: >
+        A GSI can use any attribute as its partition key and can be added to an
+        existing table at any time — and removed again if the design turns out
+        to be wrong.
+    - id: b
+      text: "A local secondary index"
+      correct: false
+      why: >
+        An LSI must be created with the table and must share the table's
+        partition key. Neither is possible here.
+      constraint_flip: >
+        An LSI is right when you know at table creation that you need a
+        different sort order within the same partition, and need strongly
+        consistent reads on it.
+    - id: c
+      text: "A second table keyed on the new attribute, kept in sync by the application"
+      correct: false
+      why: >
+        This is a hand-built index with all the consistency problems a GSI
+        already solves.
+      constraint_flip: >
+        A separate table is genuinely right when the two access patterns have
+        very different capacity profiles or lifecycles — where isolating them
+        is worth the synchronisation work, usually via DynamoDB Streams.
+    - id: d
+      text: "Enable a scan with a filter expression on the new attribute"
+      correct: false
+      why: >
+        A filtered scan reads every item and discards most of them. It is
+        billed for all of them and gets worse as the table grows.
+      constraint_flip: >
+        A filtered scan is acceptable for an occasional administrative or batch
+        job over a small table, where the cost is bounded and nobody is waiting.
+  explanation: >
+    GSIs are added and removed freely; LSIs are a table-creation decision that
+    cannot be revisited. That asymmetry alone decides most index questions.
+  reference:
+    - label: "Secondary indexes"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html"
+  variants: 2
+
+- id: db-gsi-throttle-08
+  type: scenario
+  module: databases
+  domain: performant
+  concepts: [gsi, capacity-mode, dynamodb]
+  difficulty: hard
+  stem: >
+    A DynamoDB table with one GSI is throttling writes. The table's consumed
+    write capacity is at 40% of provisioned. What do you check?
+  options:
+    - id: a
+      text: "The GSI's own provisioned write capacity"
+      correct: true
+      why: >
+        A GSI has separate capacity. When it is exhausted, DynamoDB throttles
+        writes to the base table, because it cannot complete a write it cannot
+        propagate to the index.
+    - id: b
+      text: "The base table's partition key cardinality"
+      correct: false
+      why: >
+        A reasonable instinct, and a hot partition on the base table would
+        normally show alongside uneven consumed capacity rather than a
+        comfortable 40%.
+      constraint_flip: >
+        Key cardinality is exactly the thing to check when consumed capacity
+        looks fine *and* there is no index in the picture — the classic hot
+        partition.
+    - id: c
+      text: "Whether the table should move to on-demand mode"
+      correct: false
+      why: >
+        This would mask the problem at a higher price without diagnosing it.
+      constraint_flip: >
+        On-demand is a reasonable answer when the underlying issue is that
+        nobody can forecast the traffic — a planning problem rather than a
+        propagation one.
+    - id: d
+      text: "Whether the items exceed the 400 KB item size limit"
+      correct: false
+      why: >
+        Oversized items are rejected with a validation error, not throttled.
+      constraint_flip: >
+        The 400 KB limit is the right thing to check when writes fail with a
+        validation error — often a sign that a large blob belongs in S3 with a
+        pointer in the item.
+  explanation: >
+    Index capacity throttles the table. Either raise the index's capacity or
+    reduce its projection so each write costs less — projecting ALL doubles the
+    write cost of every item.
+  reference:
+    - label: "Provisioned throughput for GSIs"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html"
+  variants: 2
+
+- id: db-projection-cost-09
+  type: multi
+  module: databases
+  domain: cost
+  concepts: [gsi, dynamodb, capacity-mode]
+  difficulty: medium
+  stem: >
+    A DynamoDB bill is dominated by write capacity on a table with three GSIs,
+    all projecting ALL. Select the TWO changes that reduce it most directly.
+  options:
+    - id: a
+      text: "Reduce each index's projection to only the attributes its queries need"
+      correct: true
+      why: >
+        Every projected attribute is written to the index as well as the table
+        and billed both times. Three indexes projecting ALL means each write is
+        billed roughly four times.
+    - id: b
+      text: "Remove any index that no query actually uses"
+      correct: true
+      why: >
+        An unused index costs write capacity on every single write and returns
+        nothing. Auditing which indexes are queried is often the largest saving
+        available.
+    - id: c
+      text: "Switch the table from provisioned to on-demand capacity"
+      correct: false
+      why: >
+        On-demand costs more per request. For a write-heavy table this
+        increases the bill.
+      constraint_flip: >
+        On-demand reduces cost when a table is mostly idle with occasional
+        bursts — there you stop paying for provisioned capacity nobody uses.
+    - id: d
+      text: "Enable TTL on the table"
+      correct: false
+      why: >
+        TTL deletes expired items at no capacity cost, which reduces *storage*.
+        It does not reduce the cost of the writes themselves.
+      constraint_flip: >
+        TTL is exactly right when storage or a growing table is the problem —
+        sessions, carts and tokens with a natural expiry.
+    - id: e
+      text: "Add a fourth index to spread the write load"
+      correct: false
+      why: >
+        Each additional index adds write cost. This makes the bill larger.
+      constraint_flip: >
+        An additional index is justified when it replaces a scan — trading a
+        predictable write cost for the removal of an unbounded read cost.
+  explanation: >
+    DynamoDB cost on indexed tables is dominated by write units. Projection
+    size and index count are the two levers, and both are usually set once and
+    never revisited.
+  reference:
+    - label: "GSI projections"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html"
+  variants: 2
+
+- id: db-service-choice-10
+  type: tradeoff
+  module: databases
+  domain: performant
+  concepts: [database-decision, dynamodb, rds, aurora]
+  difficulty: medium
+  priority: latency
+  stem: >
+    A product catalogue is read constantly by product id, written rarely, and
+    must serve 50,000 reads per second at single-digit-millisecond latency.
+    Every query is a lookup by id. Latency is the priority.
+  options:
+    - id: a
+      text: "DynamoDB with product id as the partition key"
+      correct: true
+      why: >
+        The access pattern is fully known and is a single key lookup, which is
+        the exact condition under which DynamoDB's constraint costs nothing.
+        Latency is predictable at any scale and there are no instances to size.
+    - id: b
+      text: "Aurora with several read replicas"
+      correct: false
+      why: >
+        It would work, and it means instances to size, patch and scale, plus a
+        replica ceiling to plan for.
+      constraint_flip: >
+        Aurora becomes the right answer the moment the queries stop being pure
+        key lookups — arbitrary filters, joins, or questions nobody has thought
+        of yet.
+    - id: c
+      text: "RDS with ElastiCache in front"
+      correct: false
+      why: >
+        Also workable, and it introduces a second source of truth and a cache
+        invalidation problem for data that could simply live in a store built
+        for this.
+      constraint_flip: >
+        RDS with a cache is right when the catalogue is already in a relational
+        database serving other query shapes, and you only want to remove the
+        repeated reads.
+    - id: d
+      text: "Redshift, for its columnar read performance"
+      correct: false
+      why: >
+        Redshift is built for analytical scans measured in seconds. It is the
+        wrong shape for point lookups at millisecond latency.
+      constraint_flip: >
+        Redshift is right when the requirement is aggregate analysis across the
+        whole catalogue — sales by category over two years — not single-item
+        retrieval.
+  explanation: >
+    "Every query is get by id" is the phrase that makes DynamoDB safe. When the
+    access pattern is fully known and key-based, its main constraint is not a
+    constraint at all.
+  reference:
+    - label: "Amazon DynamoDB"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Introduction.html"
+  variants: 2
+
+- id: db-capacity-mode-11
+  type: tradeoff
+  module: databases
+  domain: cost
+  concepts: [capacity-mode, dynamodb]
+  difficulty: medium
+  priority: cost
+  stem: >
+    A DynamoDB table has run for a year with predictable weekday traffic and a
+    consistent daily curve. It is on on-demand capacity. Cost is the priority.
+  options:
+    - id: a
+      text: "Switch to provisioned capacity with auto scaling"
+      correct: true
+      why: >
+        Provisioned capacity is several times cheaper per request at steady
+        load, and a year of consistent traffic is exactly the evidence needed
+        to forecast it. Auto scaling handles the daily curve.
+    - id: b
+      text: "Stay on on-demand — it removes the risk of throttling"
+      correct: false
+      why: >
+        It also removes several times the cost saving, for a table whose shape
+        is thoroughly understood.
+      constraint_flip: >
+        Staying on on-demand is right when traffic is genuinely unpredictable
+        or the table is mostly idle — a new product, or an internal tool used
+        twice a month.
+    - id: c
+      text: "Switch to provisioned capacity at a fixed level with no auto scaling"
+      correct: false
+      why: >
+        A fixed level must be sized for the peak, so the trough is paid for at
+        peak rates — throwing away much of the saving.
+      constraint_flip: >
+        Fixed provisioning is fine when the traffic is genuinely flat, where
+        auto scaling would never act and is just another moving part.
+    - id: d
+      text: "Buy reserved capacity without changing the mode"
+      correct: false
+      why: >
+        Reserved capacity applies to provisioned tables only. It cannot be
+        purchased against on-demand usage.
+      constraint_flip: >
+        Reserved capacity is the correct next step *after* moving to
+        provisioned, for the portion of throughput that is genuinely always
+        required.
+  explanation: >
+    Start on-demand, measure for a month, then move to provisioned with auto
+    scaling if the shape is stable. Mode can be changed once every 24 hours.
+  reference:
+    - label: "Read/write capacity modes"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadWriteCapacityMode.html"
+  variants: 2
+
+- id: db-cache-vs-replica-12
+  type: tradeoff
+  module: databases
+  domain: cost
+  concepts: [elasticache, read-replica, rds]
+  difficulty: medium
+  priority: cost
+  stem: >
+    A product page reads the same 200 catalogue rows on nearly every request.
+    The database sits at 85% CPU. Cost is the priority.
+  options:
+    - id: a
+      text: "ElastiCache in front of the database, with a TTL on the catalogue rows"
+      correct: true
+      why: >
+        200 rows read repeatedly is the textbook cache profile. Those reads
+        stop reaching the database entirely rather than being redistributed,
+        and a cache node costs less than a second database instance.
+    - id: b
+      text: "A read replica, with catalogue reads routed to it"
+      correct: false
+      why: >
+        It costs roughly as much as the primary and every query still
+        executes — just on a different instance.
+      constraint_flip: >
+        A replica is right when the reads are *varied* rather than repetitive —
+        a reporting dashboard issuing different analytical queries, which cache
+        poorly.
+    - id: c
+      text: "Move the catalogue to DynamoDB"
+      correct: false
+      why: >
+        A larger change than the problem justifies, leaving two databases and
+        the synchronisation between them to maintain.
+      constraint_flip: >
+        Moving to DynamoDB is right when the catalogue is being built now
+        rather than migrated, and every access is a key lookup.
+    - id: d
+      text: "A larger database instance"
+      correct: false
+      why: >
+        It buys headroom proportional to the spend, without removing the
+        repeated work that is causing the load.
+      constraint_flip: >
+        A larger instance is right when the load is write-heavy or the queries
+        are all distinct — where neither a cache nor a replica has anything to
+        remove.
+  explanation: >
+    The diagnostic question is whether these are the same reads repeatedly or
+    different reads. Same reads is a cache; different reads is a replica or a
+    bigger instance.
+  reference:
+    - label: "Caching strategies"
+      url: "https://docs.aws.amazon.com/AmazonElastiCache/latest/red-ug/Strategies.html"
+  variants: 2
+
+- id: db-cache-staleness-13
+  type: mcq
+  module: databases
+  domain: resilient
+  concepts: [elasticache]
+  difficulty: medium
+  stem: >
+    A team adds a lazy-loading cache with a 15-minute TTL in front of a
+    database. What have they accepted?
+  options:
+    - id: a
+      text: "A window of up to 15 minutes during which cached data may disagree with the database"
+      correct: true
+      why: >
+        Lazy loading populates on a miss and does not update on a write, so a
+        cached item stays stale until it expires. The TTL is the bound on that
+        staleness.
+    - id: b
+      text: "That every write now costs an extra cache write"
+      correct: false
+      why: >
+        That is the cost of a write-through strategy. Lazy loading writes to
+        the cache only on a read miss.
+      constraint_flip: >
+        Write-through is exactly the strategy to choose when staleness is
+        unacceptable and the extra write cost is worth paying.
+    - id: c
+      text: "That the cache becomes the system of record for those items"
+      correct: false
+      why: >
+        The database remains authoritative. The cache is a copy that may be
+        discarded at any time.
+      constraint_flip: >
+        A cache does become closer to a system of record when used for session
+        state with no backing store — which is why Redis with persistence and
+        Multi-AZ is chosen for that job.
+    - id: d
+      text: "That reads will be slower on a cache miss than without a cache"
+      correct: false
+      why: >
+        A miss adds one cache lookup — sub-millisecond — before the database
+        read. It is real and negligible.
+      constraint_flip: >
+        Miss cost genuinely matters in a cache stampede, where a popular key
+        expires and every concurrent request misses at once, hitting the
+        database harder than no cache at all.
+  explanation: >
+    Every cache introduces a staleness window, and its length is a product
+    decision rather than a technical one. "How stale can this be before someone
+    notices?" is the question that sets the TTL.
+  reference:
+    - label: "Caching strategies"
+      url: "https://docs.aws.amazon.com/AmazonElastiCache/latest/red-ug/Strategies.html"
+  variants: 2
+
+- id: db-migration-order-14
+  type: ordering
+  module: databases
+  domain: resilient
+  concepts: [dms, rds]
+  difficulty: medium
+  stem: >
+    Arrange the steps of a minimal-downtime database migration with AWS DMS in
+    the order they occur.
+  constraint_flip: >
+    This sequence assumes a homogeneous migration — same engine, schema moves
+    as-is. For a heterogeneous migration the Schema Conversion Tool runs before
+    any of this, and the application usually needs changes too, which turns a
+    weekend cutover into a months-long project.
+  steps:
+    - id: full-load
+      text: "Full load begins while the source stays live"
+      why: >
+        The source keeps serving traffic throughout. Nothing is frozen yet.
+    - id: cdc
+      text: "Change data capture records changes made during the load"
+      why: >
+        Without CDC the target would be stale by exactly as long as the load
+        took, which for a large database is days.
+    - id: catch-up
+      text: "The load completes and CDC catches up until lag is near zero"
+      why: >
+        Cutover is only safe once the target is within seconds of the source.
+    - id: validate
+      text: "Validate the target against the source"
+      why: >
+        DMS data validation compares row counts and checksums. Discovering a
+        mismatch after cutover is far more expensive than before it.
+    - id: freeze
+      text: "Briefly freeze writes on the source"
+      why: >
+        This is the only real downtime — seconds to minutes — and it exists so
+        the final changes can drain.
+    - id: cutover
+      text: "Point the application at the target and unfreeze"
+      why: >
+        Keep the source read-only afterwards for a rollback window. A migration
+        that cannot roll back is a deployment with no undo.
+  explanation: >
+    Full load plus CDC is what makes the downtime a freeze rather than an
+    outage. Steps one to four can take weeks; only the freeze is visible to
+    users.
+  reference:
+    - label: "AWS Database Migration Service"
+      url: "https://docs.aws.amazon.com/dms/latest/userguide/Welcome.html"
+  variants: 0
+
+- id: db-aurora-vs-rds-15
+  type: mcq
+  module: databases
+  domain: resilient
+  concepts: [aurora, rds, multi-az]
+  difficulty: medium
+  stem: >
+    A workload needs failover in under 30 seconds and read replicas that lag by
+    milliseconds rather than seconds. Which engine choice?
+  options:
+    - id: a
+      text: "Aurora, because replicas share one distributed storage layer"
+      correct: true
+      why: >
+        Aurora separates compute from a storage layer replicated six ways
+        across three zones. Replicas read the same storage rather than applying
+        a replication stream, so lag is milliseconds and failover is faster.
+    - id: b
+      text: "RDS Multi-AZ with several read replicas"
+      correct: false
+      why: >
+        RDS failover is typically 60 to 120 seconds and its replicas apply a
+        logical replication stream, so lag is measured in seconds.
+      constraint_flip: >
+        RDS is the right choice for a small, steady workload where Aurora's
+        higher baseline cost is not repaid, or where you need an engine version
+        or extension Aurora does not support.
+    - id: c
+      text: "DynamoDB global tables"
+      correct: false
+      why: >
+        This changes the data model entirely. Global tables solve multi-Region
+        write locality, not relational failover time.
+      constraint_flip: >
+        Global tables are the answer when the requirement is active-active
+        writes in several Regions and the data model is already key-value.
+    - id: d
+      text: "RDS with a larger instance class to speed up failover"
+      correct: false
+      why: >
+        Failover time is a property of the mechanism, not the instance size.
+      constraint_flip: >
+        Instance size does affect recovery time in a different sense — a larger
+        instance replays the transaction log faster after a crash recovery.
+  explanation: >
+    Aurora's shared storage layer is the reason for nearly every difference:
+    faster failover, cheap replicas, millisecond lag, and storage that grows
+    without a maintenance window.
+  reference:
+    - label: "Amazon Aurora"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_AuroraOverview.html"
+  variants: 2
+
+- id: db-scan-vs-query-16
+  type: mcq
+  module: databases
+  domain: cost
+  concepts: [dynamodb, partition-key, gsi]
+  difficulty: easy
+  stem: >
+    A DynamoDB access pattern is being served by a Scan with a filter
+    expression, in production, on a growing table. What does that indicate?
+  options:
+    - id: a
+      text: "The key design does not serve this access pattern, and an index is needed"
+      correct: true
+      why: >
+        A Scan reads every item and is billed for all of them, discarding most.
+        Cost and latency grow with the table. Needing one in production means
+        the query has no key or index to use.
+    - id: b
+      text: "The table needs more provisioned read capacity"
+      correct: false
+      why: >
+        More capacity makes an expensive operation complete faster at higher
+        cost. It does not stop it reading the whole table.
+      constraint_flip: >
+        More capacity is the right fix when a legitimate Query is being
+        throttled — the operation is correct and simply needs headroom.
+    - id: c
+      text: "The table should be migrated to a relational database"
+      correct: false
+      why: >
+        Possibly, eventually — but a single unserved access pattern is normally
+        an index away, not a migration away.
+      constraint_flip: >
+        Migration genuinely is the answer when the access patterns have become
+        varied and ad hoc, which is the condition DynamoDB is a poor fit for.
+    - id: d
+      text: "Nothing — Scan is the normal way to filter in DynamoDB"
+      correct: false
+      why: >
+        Scan is a fallback, not a normal operation. Filter expressions are
+        applied after reading, so you pay for every item examined.
+      constraint_flip: >
+        Scan is acceptable for an occasional administrative or batch job over a
+        small table, where the cost is bounded and nobody is waiting.
+  explanation: >
+    Query reads one partition; Scan reads the table. Finding a Scan on a hot
+    path is a design signal, and the remedy is a GSI rather than more capacity.
+  reference:
+    - label: "Query and Scan"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html"
+  variants: 2
+
+- id: db-ttl-17
+  type: mcq
+  module: databases
+  domain: cost
+  concepts: [dynamodb, capacity-mode]
+  difficulty: easy
+  stem: >
+    A DynamoDB table stores shopping carts that become irrelevant after 30
+    days. What is the cheapest way to remove them?
+  options:
+    - id: a
+      text: "Enable TTL on an expiry timestamp attribute"
+      correct: true
+      why: >
+        TTL deletes expired items automatically and consumes no write capacity
+        at all. For anything with a natural expiry it is both cheaper and
+        simpler than any alternative.
+    - id: b
+      text: "A scheduled Lambda function that scans and deletes old items"
+      correct: false
+      why: >
+        The scan is billed for every item examined and each delete consumes
+        write capacity — paying twice for what TTL does free.
+      constraint_flip: >
+        A scheduled cleanup job is necessary when deletion depends on a
+        condition TTL cannot express — a join against another table, or a rule
+        that changes.
+    - id: c
+      text: "A lifecycle policy on the table"
+      correct: false
+      why: >
+        Lifecycle policies are an S3 feature. DynamoDB has no equivalent
+        besides TTL.
+      constraint_flip: >
+        Lifecycle policies are exactly right for the same problem in S3 —
+        expiring objects on age without anyone remembering.
+    - id: d
+      text: "Set a shorter backup retention period"
+      correct: false
+      why: >
+        Backup retention governs restore points, not the contents of the live
+        table.
+      constraint_flip: >
+        Backup retention is the right lever when the cost concern is the backup
+        line rather than table storage — continuous backups have their own
+        charge.
+  explanation: >
+    TTL is one of the few features that is free and strictly better. Sessions,
+    carts, tokens and event buffers all have a natural expiry, and a scan-and-
+    delete job for them is money spent for nothing.
+  reference:
+    - label: "DynamoDB Time to Live"
+      url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html"
+  variants: 2
+
+- id: db-rpo-replica-18
+  type: scenario
+  module: databases
+  domain: resilient
+  concepts: [read-replica, aurora, multi-az]
+  difficulty: hard
+  stem: >
+    A requirement states a cross-Region recovery point objective of seconds and
+    a recovery time objective of minutes for an Aurora PostgreSQL workload.
+    What meets it?
+  options:
+    - id: a
+      text: "Aurora Global Database with a secondary Region"
+      correct: true
+      why: >
+        It replicates through the storage layer with typical lag under a
+        second, and a secondary Region can be promoted in about a minute —
+        which is the only combination that satisfies both numbers.
+    - id: b
+      text: "Multi-AZ in the primary Region"
+      correct: false
+      why: >
+        Multi-AZ is within one Region. It provides no cross-Region recovery at
+        all.
+      constraint_flip: >
+        Multi-AZ is exactly right when the requirement is surviving a *zone*
+        failure — a different and far more common scenario.
+    - id: c
+      text: "Automated snapshots copied to the second Region hourly"
+      correct: false
+      why: >
+        An hourly snapshot copy gives an RPO of up to an hour and a restore
+        time in tens of minutes. Both numbers are missed.
+      constraint_flip: >
+        Snapshot copying is right when the RPO is measured in hours and cost
+        matters more than recovery speed — a backup-and-restore DR strategy.
+    - id: d
+      text: "A cross-Region read replica promoted manually on failure"
+      correct: false
+      why: >
+        Closer, and a conventional cross-Region replica has higher lag and a
+        slower promotion than Global Database's storage-level replication.
+      constraint_flip: >
+        A cross-Region read replica is the right answer for standard RDS, where
+        Global Database is not available — accepting a larger RPO as the cost.
+  explanation: >
+    Match the mechanism to the two numbers. Snapshots give hours, cross-Region
+    replicas give minutes, Global Database gives seconds — and the price rises
+    in the same order.
+  reference:
+    - label: "Aurora Global Database"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-global-database.html"
+  variants: 2

@@ -1,0 +1,285 @@
+module: monitoring-scaling
+title: "Configure high availability"
+intro: >
+  A fleet that scales, a health check that does not cause outages, and an alarm
+  somebody would want to be woken by. You will build the tier structure, then
+  fix three configurations that look reasonable and each turn a small problem
+  into a large one.
+estimatedMinutes: 25
+
+steps:
+  - id: brief
+    kind: instruction
+    title: The 02:14 pager
+    body: >
+      The pager fires nightly with "CPU high on production" and clears before
+      anyone is awake. Separately, a two-minute database failover last week
+      caused a twelve-minute total outage. And the fleet takes eleven minutes to
+      add capacity, so every traffic rise is served badly for ten of them.
+    expected: >
+      Three unrelated-looking symptoms with three specific causes: an alarm on a
+      cause rather than a symptom, a health check testing a dependency, and a
+      boot process doing work that belongs in the AMI.
+
+  - id: build-tiers
+    kind: build
+    title: Build the highly available tier structure
+    body: >
+      Place the load balancer, application and database tiers across two zones,
+      in the right subnets, with security groups chained by reference. The
+      validator checks the same things a reviewer would — zone redundancy, the
+      public and private split, and whether each tier authorises the one in
+      front of it rather than an address range.
+    canvas: tier-builder
+    target:
+      azs: [eu-west-1a, eu-west-1b]
+      tiers:
+        alb:
+          minAzs: 2
+          placement: public
+          publicPort: 443
+        app:
+          minAzs: 2
+          placement: private
+          port: 8080
+        data:
+          placement: private
+          port: 5432
+          requireStandby: true
+
+  - id: health-check
+    kind: inspect
+    title: The health check that caused an outage
+    body: >
+      This is the target group configuration in place during the twelve-minute
+      outage. The application itself never crashed.
+    artifact:
+      lang: json
+      content: |
+        {
+          "TargetGroupName": "checkout-app",
+          "HealthCheckPath": "/health",
+          "HealthCheckIntervalSeconds": 30,
+          "HealthCheckTimeoutSeconds": 10,
+          "HealthyThresholdCount": 2,
+          "UnhealthyThresholdCount": 2,
+          "Matcher": { "HttpCode": "200" },
+
+          "_note_from_the_application_team":
+            "GET /health runs SELECT 1 against the primary database and returns
+             503 if it fails, so we know the whole stack is up."
+        }
+    question: What turned a two-minute database blip into a twelve-minute outage?
+    options:
+      - id: a
+        text: "The health check tests a dependency, so every instance failed at once and the target group emptied"
+        correct: true
+        correction: >
+          Exactly. The check tested the database rather than the instance, so a
+          two-minute database event marked a perfectly healthy fleet as broken.
+          With ELB health checks the Auto Scaling group then terminated and
+          replaced instances that were fine — and the replacements failed too.
+          Keep two checks: a shallow one the instance can answer alone for the
+          target group, and a deep one for alarms and deployment gates.
+      - id: b
+        text: "The unhealthy threshold of 2 is too aggressive"
+        correct: false
+        correction: >
+          Fail-fast is deliberate and correct — you want a genuinely broken
+          instance out quickly. Raising it would have made the outage start
+          thirty seconds later and last just as long.
+      - id: c
+        text: "The 30-second interval is too long to detect the recovery"
+        correct: false
+        correction: >
+          The interval affects how quickly recovery is noticed, by a minute at
+          most. It does not explain why a healthy fleet was removed in the first
+          place.
+      - id: d
+        text: "The matcher should accept 2xx and 3xx rather than only 200"
+        correct: false
+        correction: >
+          A reasonable hardening detail. The application deliberately returned
+          503, so a wider matcher would not have changed anything.
+
+  - id: scaling-metric
+    kind: choice
+    title: The fleet that scales too late
+    body: >
+      The application tier sits behind an ALB serving HTTP. It currently scales
+      on CPU at a 70% target, and instances take eleven minutes to become
+      useful because user data installs the runtime and pulls dependencies at
+      boot. What do you change first?
+    options:
+      - id: a
+        text: "Bake the runtime and dependencies into the AMI, and set an instance warm-up period"
+        correct: true
+        correction: >
+          Right, and in that order. Eleven minutes of boot cannot be tuned
+          around — most of it is network transfer that belongs at build time.
+          Once boot is under a minute, an instance warm-up period stops the
+          policy counting capacity that is not yet contributing, which is what
+          causes the overshoot-then-overcorrect cycle.
+      - id: b
+        text: "Lower the CPU target from 70% to 40% so scaling starts earlier"
+        correct: false
+        correction: >
+          Starting earlier does not shorten the eleven minutes. You would add
+          more instances, sooner, and still serve badly throughout — then
+          over-correct downward when they all arrive.
+      - id: c
+        text: "Switch from target tracking to step scaling with larger adjustments"
+        correct: false
+        correction: >
+          Larger adjustments compensate for the delay by over-provisioning
+          deliberately. It treats the symptom and costs money on every scaling
+          event.
+      - id: d
+        text: "Switch the metric to ALBRequestCountPerTarget"
+        correct: false
+        correction: >
+          A genuinely good change for a web tier — requests per target tracks
+          user experience more closely than CPU. But it is second: with an
+          eleven-minute boot, no metric scales fast enough.
+
+  - id: alarm
+    kind: inspect
+    title: The alarm nobody should be woken by
+    body: >
+      This is the alarm that fires at 02:14 every night. Each time, the fleet
+      scaled correctly and no user was affected.
+    artifact:
+      lang: json
+      content: |
+        {
+          "AlarmName": "prod-cpu-high",
+          "MetricName": "CPUUtilization",
+          "Namespace": "AWS/EC2",
+          "Statistic": "Average",
+          "Period": 300,
+          "EvaluationPeriods": 1,
+          "Threshold": 80,
+          "ComparisonOperator": "GreaterThanThreshold",
+          "AlarmActions": ["arn:aws:sns:eu-west-1:111111111111:pagerduty"]
+        }
+    question: What should replace it?
+    options:
+      - id: a
+        text: "Alarms on 5xx rate and p99 latency — symptoms a user would notice"
+        correct: true
+        correction: >
+          Right. High CPU with correct scaling and no user impact is the system
+          working as designed. A page should answer two questions with yes:
+          would a user notice, and can the person woken do something? Keep the
+          CPU metric on the dashboard and in the scaling policy, where it
+          belongs — and add TreatMissingData notBreaching to the new alarms, or
+          the overnight quiet period will page about silence instead.
+      - id: b
+        text: "The same alarm with the threshold raised to 90%"
+        correct: false
+        correction: >
+          It still measures something nobody needs woken for. This postpones the
+          problem to the next busy night rather than fixing it.
+      - id: c
+        text: "The same alarm routed to a ticket queue"
+        correct: false
+        correction: >
+          Honest triage, and it leaves the team with a growing queue of tickets
+          that record nothing having happened.
+      - id: d
+        text: "A composite alarm requiring high CPU and high memory together"
+        correct: false
+        correction: >
+          Two cause metrics instead of one. It would fire less often and still
+          tell nobody whether a customer was affected — and memory is not even
+          collected by default on EC2.
+
+  - id: takeaway
+    kind: takeaway
+    title: What changed
+    body: >
+      A shallow health check that fails only when the instance is broken. A
+      baked AMI and a warm-up period, so the scaling loop stops fighting itself.
+      Alarms on symptoms rather than causes, with missing data treated as fine.
+      Below is the configuration.
+    snippet:
+      lang: yaml
+      filename: highly-available.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: HA app tier — shallow health check, damped scaling, symptom alarms.
+
+        Resources:
+          TargetGroup:
+            Type: AWS::ElasticLoadBalancingV2::TargetGroup
+            Properties:
+              # Shallow: no database, no downstream calls. If this fails,
+              # THIS instance is broken — which is the only thing that
+              # should ever remove it from service.
+              HealthCheckPath: /health
+              HealthCheckIntervalSeconds: 10
+              HealthCheckTimeoutSeconds: 5
+              UnhealthyThresholdCount: 3   # fail fast
+              HealthyThresholdCount: 2     # recover a little more slowly
+              TargetGroupAttributes:
+                # Default is 300 s, which makes deployments feel broken.
+                - Key: deregistration_delay.timeout_seconds
+                  Value: '30'
+
+          AppGroup:
+            Type: AWS::AutoScaling::AutoScalingGroup
+            Properties:
+              MinSize: 4
+              MaxSize: 40
+              VPCZoneIdentifier: [!Ref AppSubnetA, !Ref AppSubnetB]
+              # ELB, not EC2: replace instances that are up but not serving.
+              HealthCheckType: ELB
+              # Long enough for the slowest realistic start, or the group
+              # kills instances that were about to become healthy.
+              HealthCheckGracePeriod: 180
+
+          ScaleOnRequests:
+            Type: AWS::AutoScaling::ScalingPolicy
+            Properties:
+              PolicyType: TargetTrackingScaling
+              TargetTrackingConfiguration:
+                PredefinedMetricSpecification:
+                  PredefinedMetricType: ALBRequestCountPerTarget
+                  ResourceLabel: !Sub '${LoadBalancerFullName}/${TargetGroupFullName}'
+                TargetValue: 800
+                # Ignore instances that are not contributing yet — this is
+                # what stops the policy adding capacity on top of capacity
+                # already on the way.
+                EstimatedInstanceWarmup: 180
+
+          # A symptom, not a cause. Would a user notice? Yes.
+          HighErrorRate:
+            Type: AWS::CloudWatch::Alarm
+            Properties:
+              MetricName: HTTPCode_Target_5XX_Count
+              Namespace: AWS/ApplicationELB
+              Statistic: Sum
+              Period: 60
+              EvaluationPeriods: 5
+              DatapointsToAlarm: 3          # survives one noisy minute
+              Threshold: 20
+              ComparisonOperator: GreaterThanThreshold
+              # Overnight there may be no traffic at all. Without this,
+              # silence becomes an alarm.
+              TreatMissingData: notBreaching
+              AlarmActions: [!Ref PagerTopic]
+              OKActions: [!Ref PagerTopic]  # say when it clears, too
+
+          HighLatency:
+            Type: AWS::CloudWatch::Alarm
+            Properties:
+              MetricName: TargetResponseTime
+              Namespace: AWS/ApplicationELB
+              ExtendedStatistic: p99        # averages hide the tail entirely
+              Period: 60
+              EvaluationPeriods: 5
+              DatapointsToAlarm: 3
+              Threshold: 2
+              ComparisonOperator: GreaterThanThreshold
+              TreatMissingData: notBreaching
+              AlarmActions: [!Ref PagerTopic]

@@ -1,0 +1,108 @@
+---
+slug: right-sizing-in-practice
+title: Right-sizing in practice
+summary: A repeatable procedure for cutting a compute bill without breaking anything, in the order that keeps the savings.
+estimatedMinutes: 11
+concepts: [instance-sizing, savings-plan, spot, compute-decision]
+---
+
+Most compute cost work fails in one of two ways: it commits before it measures, or it measures and never changes anything. This lesson is the order that avoids both.
+
+## The order matters
+
+<Snippet
+  lang="text"
+  filename="order.txt"
+  code={`1. TURN OFF          what nobody is using
+2. RIGHT-SIZE        what is left, from p95 data
+3. MODERNISE         families, Graviton, storage types
+4. RE-PLATFORM       the parts that would be cheaper elsewhere
+5. COMMIT            to whatever survived steps 1-4
+
+Doing 5 first locks in the waste from 1-4 for a year.`}
+/>
+
+That last line is the whole lesson. A team that buys a three-year commitment for an over-provisioned fleet has converted a fixable problem into a contractual one.
+
+## Step 1 — turn off what nobody uses
+
+<Snippet
+  lang="bash"
+  filename="find-idle.sh"
+  code={`# Instances averaging under 3% CPU for a fortnight. Start here; it is free.
+aws compute-optimizer get-ec2-instance-recommendations \\
+  --query 'instanceRecommendations[?finding==\`Overprovisioned\`]
+            .[instanceArn,currentInstanceType,utilizationMetrics[0].value]' \\
+  --output table
+
+# Volumes attached to nothing, still billed every hour.
+aws ec2 describe-volumes --filters Name=status,Values=available \\
+  --query 'Volumes[].[VolumeId,Size,CreateTime]' --output table
+
+# Elastic IPs allocated and not associated.
+aws ec2 describe-addresses \\
+  --query 'Addresses[?AssociationId==null].[PublicIp,AllocationId]' --output table
+
+# Non-production, out of hours. The single largest easy win in most accounts.
+# 12 hours a day, 5 days a week ≈ 65% off every non-production instance.`}
+/>
+
+<Callout type="cost">
+Scheduling non-production environments off overnight and at weekends removes about 65% of their cost and takes an afternoon. It is almost always the highest ratio of saving to effort available, and it serves the sustainability pillar at the same time.
+</Callout>
+
+## Step 2 — right-size from p95
+
+Size to the p95 of observed usage. The maximum is usually one anomalous minute; the average hides the shape.
+
+And measure **memory**, not only CPU. Memory is not in the default EC2 metric set — it requires the CloudWatch agent — so a fleet right-sized on CPU alone has been sized on half the evidence, and the half that most often causes the outage when you shrink it.
+
+<Callout type="gotcha">
+Right-size downward in steps, not in one jump, and only after checking that the workload is not burstable-throttled or IO-bound. An instance at 8% CPU may still be saturating its network or EBS throughput, both of which scale with instance size.
+</Callout>
+
+## Step 3 — modernise before you commit
+
+Two changes that usually pay immediately:
+
+- **Newer generation.** `m7` against `m5` is typically better performance at a lower price. There is rarely a reason to stay.
+- **Graviton.** Around 20% cheaper for better performance on most interpreted and containerised workloads. The migration is usually a rebuild and a test cycle.
+
+Do this before committing, because a Compute Savings Plan follows you across families but a Reserved Instance does not.
+
+## Step 4 — re-platform the obvious candidates
+
+Not everything, and the ones the data makes obvious: a fleet that is idle 90% of the time and does short units of work is asking to be Lambda. A batch fleet is asking to be Spot. A pair of instances running a queue consumer at 5% CPU is asking to be a Fargate task.
+
+## Step 5 — commit to the trough
+
+Only now, with the fleet actually sized, buy the discount. Commit to what runs at 4 a.m. on a quiet Sunday. Let On-Demand carry the daily rise and Spot carry the interruptible work.
+
+<Compare
+  columns={['Commit to the peak', 'Commit to the trough']}
+  rows={[
+    { label: 'Discount coverage', values: ['High, on paper', 'Covers the always-on portion'] },
+    { label: 'Unused commitment', values: ['Paid for every hour it is not used', 'Nearly none'] },
+    { label: 'Effect of a later right-sizing', values: ['Wasted commitment you cannot exit', 'Still fully used'] },
+    { label: 'Effect of traffic growth', values: ['Already covered', 'Buy another tranche'] },
+  ]}
+  chooseWhen={[
+    'Never. The saving on paper is not the saving on the bill.',
+    'Always. Under-committing costs you a discount; over-committing costs you cash.',
+  ]}
+/>
+
+<Decision
+  question="A team is about to buy a three-year Reserved Instance commitment covering their entire current EC2 fleet, which averages 8% CPU. What do you say?"
+  options={[
+    { id: 'a', text: 'Right-size first — committing now locks in the over-provisioning for three years' },
+    { id: 'b', text: 'Buy one-year Reserved Instances instead, to reduce the lock-in' },
+    { id: 'c', text: 'Buy a Compute Savings Plan instead, since it is more flexible' },
+  ]}
+  answer="a"
+  reveal="(c) is the better instrument and answers the wrong question — a flexible commitment to a fleet three times larger than it needs to be is still a commitment to a fleet three times larger than it needs to be. (b) reduces the damage from three years to one, which is triage rather than a fix. (a) is the order that matters: at 8% average CPU the fleet is probably 60% too large, so right-sizing first means the eventual commitment is smaller, cheaper and fully used. Then buy the Savings Plan, sized to the trough."
+/>
+
+## The decision this enables
+
+Handed a compute bill, you have a procedure rather than an opinion — and, more importantly, an argument for why the commitment conversation comes last rather than first.

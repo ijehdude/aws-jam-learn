@@ -1,0 +1,81 @@
+---
+slug: regions-and-zones
+title: Regions, zones and edges
+summary: What each layer of AWS geography is actually for, and why "highly available" nearly always means two Availability Zones.
+estimatedMinutes: 12
+concepts: [region, availability-zone, global-infrastructure, edge-location, local-zone]
+---
+
+Three people will ask you where a workload runs, and they will mean three different things by it. The lawyer means data residency. The CFO means the price list. The on-call engineer means blast radius. AWS geography answers all three, at different layers.
+
+<Diagram id="global-infrastructure" />
+
+## The four layers
+
+A **Region** is one geographic area with its own price list, its own service catalogue, and its own legal jurisdiction. Data you put in a Region stays there until you move it.
+
+An **Availability Zone** is one or more data centres inside a Region, with independent power, cooling and physical security. Zones sit close enough for synchronous replication and far enough apart that one flood does not take two.
+
+A **Local Zone** extends a Region towards a specific metropolitan area, for workloads that need single-digit-millisecond latency to users in that city.
+
+An **edge location** sits outside the Region entirely — hundreds of them — terminating connections close to users so the rest of the journey runs on the AWS backbone.
+
+<Callout type="exam">
+The Availability Zone is the unit of fault isolation. Whenever a scenario says "highly available", the design needs resources in **at least two zones**, and no other detail rescues a single-zone answer.
+</Callout>
+
+## Choosing a Region
+
+Four inputs, in roughly this order:
+
+<Compare
+  columns={['Argues for a Region', 'Argues against it']}
+  rows={[
+    { label: 'Latency', values: ['Closest to the users who actually matter', 'A distant Region adds a round trip to every request'] },
+    { label: 'Data residency', values: ['The law says the data lives in this jurisdiction', 'A cheaper Region you are not allowed to use is not cheaper'] },
+    { label: 'Service availability', values: ['Every service the design needs is launched here', 'Newer services reach some Regions years later'] },
+    { label: 'Cost', values: ['Prices differ by Region, sometimes by 10-20%', 'Saving 14% is a poor trade for a legal problem'] },
+  ]}
+  chooseWhen={[
+    'Pick the cheapest Region only once latency, residency and service availability have all cleared.',
+    'Never let price lead. The other three constraints are hard; price is a preference.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Zone letters are shuffled per account. `eu-west-1a` in your account and `eu-west-1a` in a colleague's are usually different physical zones — AWS does this so everyone does not pile into "a". When you genuinely need to compare placement across accounts, use the **AZ ID**, like `euw1-az2`, which is stable.
+</Callout>
+
+## What is global, what is not
+
+Getting this wrong produces designs that look redundant and are not.
+
+<Compare
+  columns={['Global', 'Regional', 'Zonal']}
+  rows={[
+    { label: 'Examples', values: ['IAM, Route 53, CloudFront, WAF for CloudFront', 'S3, DynamoDB, SQS, VPC, RDS', 'EC2 instance, EBS volume, subnet, NAT gateway'] },
+    { label: 'Survives a zone failure', values: ['Yes', 'Yes', 'No — this is the thing that fails'] },
+    { label: 'Survives a Region failure', values: ['Yes', 'No', 'No'] },
+    { label: 'You choose placement', values: ['No', 'You choose the Region', 'You choose the zone — and this is the decision'] },
+  ]}
+  chooseWhen={[
+    'You need something reachable from everywhere and independent of any one Region.',
+    'The normal case: pick a Region and let AWS spread the service across its zones.',
+    'You are placing compute or storage yourself — and therefore own the availability decision.',
+  ]}
+/>
+
+<Decision
+  question="A team runs a stateless API on three EC2 instances behind a load balancer, all in eu-west-1a, with an RDS Multi-AZ database. eu-west-1a fails. What happens?"
+  options={[
+    { id: 'a', text: 'Nothing — the load balancer routes around it' },
+    { id: 'b', text: 'The API goes down; the database fails over and survives' },
+    { id: 'c', text: 'Both the API and the database go down' },
+  ]}
+  answer="b"
+  reveal="The load balancer can only route to targets that exist, and all three instances were in the failed zone — so (a) is wishful. The database is fine: Multi-AZ means a synchronous standby is already running in another zone and promotes automatically, which rules out (c). This is the characteristic shape of a half-finished HA design — the managed service was made redundant because AWS made that a checkbox, and the compute was not, because that one needed a decision."
+/>
+
+## The decision this enables
+
+When someone says "we're in eu-west-1, so we're fine", you now have the follow-up: **which zones, and what is in only one of them?** The Region is rarely the risk. The zone is.

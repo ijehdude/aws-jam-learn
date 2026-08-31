@@ -1,0 +1,273 @@
+module: automation
+title: "Read a template before it runs"
+intro: >
+  Four templates and a change set. Each one looks reasonable and each contains
+  something that would cost you an outage, a secret, or an afternoon. You will
+  read them the way a change set does — looking for what gets destroyed rather
+  than what gets created.
+estimatedMinutes: 22
+
+steps:
+  - id: brief
+    kind: instruction
+    title: How to read a change set
+    body: >
+      Three columns matter. Action tells you what happens to the template entry
+      — Add, Modify or Remove. Replacement tells you what happens to the actual
+      resource — Never, Conditionally, or Always. LogicalResourceId tells you
+      which thing. A Modify with Replacement True on anything holding data is a
+      stop sign, not a maintenance window.
+    expected: >
+      Read the Replacement column first. Action Modify is reassuring and tells
+      you almost nothing.
+
+  - id: change-set
+    kind: inspect
+    title: The change set that ends a career
+    body: >
+      This change set was generated for a production stack. Read it before
+      deciding whether to execute.
+    artifact:
+      lang: json
+      content: |
+        {
+          "StackName": "prod-payments",
+          "Changes": [
+            { "ResourceChange": {
+                "Action": "Modify",
+                "LogicalResourceId": "AppSecurityGroup",
+                "ResourceType": "AWS::EC2::SecurityGroup",
+                "Replacement": "False" } },
+            { "ResourceChange": {
+                "Action": "Modify",
+                "LogicalResourceId": "PaymentsDatabase",
+                "ResourceType": "AWS::RDS::DBInstance",
+                "Replacement": "True",
+                "Details": [{ "Target": {
+                    "Attribute": "Properties",
+                    "Name": "DBInstanceIdentifier",
+                    "RequiresRecreation": "Always" } }] } },
+            { "ResourceChange": {
+                "Action": "Add",
+                "LogicalResourceId": "PaymentsAlarm",
+                "ResourceType": "AWS::CloudWatch::Alarm",
+                "Replacement": null } }
+          ]
+        }
+    question: What do you do?
+    options:
+      - id: a
+        text: "Stop — the database will be destroyed and recreated empty because DBInstanceIdentifier changed"
+        correct: true
+        correction: >
+          Right. Action Modify is reassuring and means only that the template
+          entry stays. Replacement True with RequiresRecreation Always on
+          DBInstanceIdentifier means a new, empty database. Change the
+          identifier back, or plan a genuine migration with a snapshot and a
+          cutover. The security group change and the new alarm are both fine.
+      - id: b
+        text: "Execute it — two of the three changes are safe and the third is a Modify"
+        correct: false
+        correction: >
+          Reading only the Action column is exactly how this mistake happens.
+          Replacement is the field that describes what happens to the actual
+          database, and it says True.
+      - id: c
+        text: "Execute it in a maintenance window, since replacement is quick"
+        correct: false
+        correction: >
+          Replacement is not slow, it is destructive. The replacement instance
+          starts empty. A maintenance window changes when you lose the data, not
+          whether.
+      - id: d
+        text: "Add DeletionPolicy Retain to the database and then execute"
+        correct: false
+        correction: >
+          DeletionPolicy governs stack deletion. The attribute for this case is
+          UpdateReplacePolicy — and retaining an orphaned old instance does not
+          help the application now pointed at an empty new one.
+
+  - id: secret
+    kind: inspect
+    title: The secret that is not secret
+    body: >
+      A template supplies a database password. The team believes NoEcho makes
+      this safe.
+    artifact:
+      lang: yaml
+      content: |
+        Parameters:
+          DbPassword:
+            Type: String
+            NoEcho: true
+            Description: Master password for the payments database
+
+        Resources:
+          PaymentsDatabase:
+            Type: AWS::RDS::DBInstance
+            Properties:
+              Engine: postgres
+              MasterUsername: admin
+              MasterUserPassword: !Ref DbPassword
+              StorageEncrypted: true
+    question: What is wrong, and what replaces it?
+    options:
+      - id: a
+        text: "The value travels through the pipeline on every deploy — use a dynamic Secrets Manager reference instead"
+        correct: true
+        correction: >
+          Exactly. NoEcho masks the value in the console and in DescribeStacks
+          output. It does not stop the value being supplied on every update, so
+          it exists in the pipeline invocation, in whatever CI logs handled it,
+          and in someone's shell history. Replace it with
+          MasterUserPassword: '{{resolve:secretsmanager:prod/db:SecretString:password}}'
+          which resolves at deploy time and never enters the template.
+      - id: b
+        text: "Nothing — NoEcho means the value is never stored or displayed"
+        correct: false
+        correction: >
+          NoEcho is a display control, not a secrets mechanism. It is genuinely
+          useful for values that are sensitive but not secret; a database
+          password is not one of those.
+      - id: c
+        text: "StorageEncrypted should be paired with a customer managed KMS key"
+        correct: false
+        correction: >
+          A reasonable hardening step for a different requirement — auditable
+          decryption. It does nothing about the password travelling through the
+          pipeline.
+      - id: d
+        text: "MasterUsername should not be admin"
+        correct: false
+        correction: >
+          Fair, and cosmetic next to a credential in the deployment path.
+
+  - id: drift
+    kind: choice
+    title: The 3 a.m. fix
+    body: >
+      During an outage an engineer widens a security group rule in the console.
+      Service is restored. The stack is managed by CloudFormation. The incident
+      is about to be closed.
+    options:
+      - id: a
+        text: "Not yet — the change must go into the template, or the next deploy may revert it"
+        correct: true
+        correction: >
+          Right. The console fix was the correct call during the incident;
+          CloudFormation simply does not know about it. The next stack update
+          deploys the template's desired state and can silently undo the fix,
+          reopening the outage at a time nobody is watching for it. The incident
+          is closed when the template matches reality.
+      - id: b
+        text: "Close it — the change is recorded in CloudTrail with who and when"
+        correct: false
+        correction: >
+          CloudTrail captured the call, not the intent, and it will not stop the
+          next deploy reverting it. An audit record is not a durable fix.
+      - id: c
+        text: "Close it, and run drift detection to reconcile the stack"
+        correct: false
+        correction: >
+          Drift detection reports the difference. It does not resolve it in
+          either direction — you still have to decide which side is right and
+          edit the template.
+      - id: d
+        text: "Close it, and add the security group to a stack policy so it cannot be changed"
+        correct: false
+        correction: >
+          That freezes the resource against future legitimate updates while
+          leaving the template wrong. It preserves the drift rather than fixing it.
+
+  - id: composition
+    kind: choice
+    title: Deploying a baseline to forty accounts
+    body: >
+      CloudTrail, Config, a logging bucket and a set of roles must exist
+      identically in all forty accounts, and in every account created from now
+      on. What deploys it?
+    options:
+      - id: a
+        text: "A StackSet targeting the organisational units, with automatic deployment for new accounts"
+        correct: true
+        correction: >
+          Right. StackSets deploy one stack across many accounts and Regions
+          from one place, with staged rollout and a failure tolerance, and
+          service-managed permissions enrol new accounts automatically. Pair it
+          with an SCP denying cloudtrail:StopLogging so the baseline is both
+          deployed and undeletable.
+      - id: b
+        text: "A nested stack included in each account's main template"
+        correct: false
+        correction: >
+          Nested stacks compose templates within one environment. There would
+          still be forty separate deployments to keep in step, which is the
+          problem being solved.
+      - id: c
+        text: "A shared template that each team deploys into their own account"
+        correct: false
+        correction: >
+          It depends on forty teams deploying the same version at the same time.
+          That is a good model for an optional paved road and a poor one for a
+          mandatory baseline.
+      - id: d
+        text: "An SCP requiring the resources to exist"
+        correct: false
+        correction: >
+          SCPs restrict what may be done; they cannot create anything. They are
+          the right companion to a StackSet, not a substitute for it.
+
+  - id: takeaway
+    kind: takeaway
+    title: What to carry
+    body: >
+      Read Replacement, not Action. NoEcho is not a secrets mechanism. A console
+      fix is not finished until it is in the template. And a baseline across
+      accounts is a StackSet plus an SCP, not a shared file and good intentions.
+      Below is a template with the safety attributes set.
+    snippet:
+      lang: yaml
+      filename: safe-stack.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: Payments data tier — with the attributes people forget.
+
+        Parameters:
+          Environment:
+            Type: String
+            AllowedValues: [dev, staging, prod]   # constrain it, or someone typos it
+
+        Resources:
+          PaymentsDatabase:
+            Type: AWS::RDS::DBInstance
+            # DeletionPolicy covers the stack going away.
+            DeletionPolicy: Snapshot
+            # UpdateReplacePolicy covers a property change forcing replacement.
+            # This is the one people miss, and it is the more common case.
+            UpdateReplacePolicy: Snapshot
+            Properties:
+              Engine: postgres
+              MultiAZ: true
+              StorageEncrypted: true
+              DeletionProtection: true
+              BackupRetentionPeriod: 14
+              # Resolved at deploy time. Never in the template, never in the
+              # parameter list, never in the pipeline's logs.
+              MasterUserPassword: '{{resolve:secretsmanager:prod/db:SecretString:password}}'
+              # Read config from Parameter Store rather than baking it in, so a
+              # size change is not a stack update.
+              DBInstanceClass: '{{resolve:ssm:/prod/db/instance-class}}'
+
+          # The instance role uses Session Manager rather than SSH: no inbound
+          # port, no key material, no bastion, and every session logged.
+          AppRole:
+            Type: AWS::IAM::Role
+            Properties:
+              AssumeRolePolicyDocument:
+                Version: '2012-10-17'
+                Statement:
+                  - Effect: Allow
+                    Principal: { Service: ec2.amazonaws.com }
+                    Action: sts:AssumeRole
+              ManagedPolicyArns:
+                - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore

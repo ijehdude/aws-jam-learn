@@ -1,0 +1,299 @@
+module: networking-2
+title: "Connect five VPCs"
+intro: >
+  Five VPCs, three accounts, an on-premises data centre, and a sandbox that
+  currently reaches everything. You will choose a topology, express the
+  segmentation as route tables rather than as absent connections, and find the
+  two failures that look like networking and are not.
+estimatedMinutes: 22
+
+steps:
+  - id: brief
+    kind: instruction
+    title: The requirement
+    body: >
+      prod-app and prod-data may reach shared-services and on-premises.
+      staging-app may reach shared-services only. sandbox-a and sandbox-b may
+      reach the internet and nothing internal. shared-services must be
+      reachable by all of them and may itself reach only on-premises. Four more
+      VPCs are expected next year.
+    expected: >
+      Design the segments first, then the connections. The sandbox row is the
+      one that decides the topology — expressing "reaches nothing internal" as
+      a property rather than as an omission.
+
+  - id: topology
+    kind: choice
+    title: Choose the topology
+    body: >
+      Six VPCs today, ten expected within a year, on-premises connectivity
+      required, and segmentation that must survive somebody adding a VPC.
+    options:
+      - id: a
+        text: "Transit Gateway with a route table per segment"
+        correct: true
+        correction: >
+          Right, and the connection count is the smaller argument. The real one
+          is that segmentation becomes a property of a route table: adding a
+          seventh VPC cannot change what the sandbox can reach, because
+          reachability is decided by association and propagation rather than by
+          which connections happen to exist.
+      - id: b
+        text: "A full peering mesh, omitting the connections that must not exist"
+        correct: false
+        correction: >
+          Fifteen connections today, forty-five at ten VPCs — and segmentation
+          that depends on nobody creating a connection for the life of the
+          estate. It also gives you no path to on-premises without a VPN per VPC.
+      - id: c
+        text: "Peer every VPC to a hub VPC and route through it"
+        correct: false
+        correction: >
+          Peering is not transitive. Traffic will not route through the hub
+          regardless of what you put in the route tables — this is the single
+          most common attempt to build a Transit Gateway by hand.
+      - id: d
+        text: "Consolidate everything into one VPC with subnet-level separation"
+        correct: false
+        correction: >
+          That removes the connectivity problem by removing every isolation
+          boundary. And module 3 established that routing cannot force traffic
+          between subnets in one VPC through an inspection appliance, because
+          the local route always wins.
+
+  - id: segmentation
+    kind: inspect
+    title: Read the route tables
+    body: >
+      Here is the proposed Transit Gateway configuration. Association decides
+      which table an attachment consults; propagation decides which routes
+      appear in it. Read it against the requirement.
+    artifact:
+      lang: yaml
+      content: |
+        rt-production:
+          associations:  [prod-app, prod-data]
+          propagations:  [shared-services, on-prem-vpn]
+
+        rt-staging:
+          associations:  [staging-app]
+          propagations:  [shared-services]
+
+        rt-sandbox:
+          associations:  [sandbox-a, sandbox-b]
+          propagations:  []
+
+        rt-shared:
+          associations:  [shared-services]
+          propagations:  [prod-app, prod-data, staging-app, sandbox-a, sandbox-b, on-prem-vpn]
+    question: >
+      The requirement says shared-services may itself reach only on-premises.
+      Does this configuration satisfy it?
+    options:
+      - id: a
+        text: "No — rt-shared propagates the spokes, so shared-services can reach them all"
+        correct: true
+        correction: >
+          Exactly. Propagation into rt-shared puts routes to every spoke in the
+          table shared-services consults, which is outbound reachability it
+          should not have. The asymmetry the requirement wants — reachable by
+          all, reaching only on-premises — is achieved by propagating
+          shared-services into the spoke tables while rt-shared propagates only
+          on-prem-vpn. Return traffic for connections the spokes initiate still
+          works, because the flow is already established.
+      - id: b
+        text: "Yes — shared-services is only reachable by the spokes, not the reverse"
+        correct: false
+        correction: >
+          That is what the requirement wants and not what this expresses.
+          Association decides which table shared-services uses for its own
+          outbound traffic, and rt-shared contains routes to every spoke.
+      - id: c
+        text: "No — rt-sandbox has no propagations, so the sandboxes cannot reach the internet"
+        correct: false
+        correction: >
+          Internet access comes from the sandbox VPCs' own NAT gateways and
+          internet gateways, which are local and unaffected by Transit Gateway
+          routing. The empty propagation list is exactly right.
+      - id: d
+        text: "No — rt-production is missing a propagation from staging-app"
+        correct: false
+        correction: >
+          Production reaching staging is not in the requirement. Adding routes
+          nobody asked for is how a segmented network quietly becomes a flat one.
+
+  - id: endpoint-bypass
+    kind: inspect
+    title: The endpoint that did nothing
+    body: >
+      Interface endpoints for Secrets Manager were created three weeks ago to
+      cut NAT gateway processing. The charge has not moved. Here is the
+      endpoint.
+    artifact:
+      lang: json
+      content: |
+        {
+          "VpcEndpointId": "vpce-0a1b2c3d",
+          "VpcEndpointType": "Interface",
+          "ServiceName": "com.amazonaws.eu-west-1.secretsmanager",
+          "State": "available",
+          "PrivateDnsEnabled": false,
+          "SubnetIds": ["subnet-app-1a", "subnet-app-1b"],
+          "Groups": [{ "GroupId": "sg-endpoints", "GroupName": "endpoints" }],
+          "VpcId": "vpc-prod-app",
+          "_vpc_attributes": {
+            "enableDnsSupport": true,
+            "enableDnsHostnames": true
+          }
+        }
+    question: Why is the endpoint being bypassed?
+    options:
+      - id: a
+        text: "PrivateDnsEnabled is false, so the public service name still resolves to a public address"
+        correct: true
+        correction: >
+          Exactly. Without private DNS, secretsmanager.eu-west-1.amazonaws.com
+          resolves as it always did and calls continue out through the NAT
+          gateway — while the endpoint sits available and billed hourly. Enable
+          private DNS and the same code starts using it with no change. The VPC
+          attributes are already correct, which they must be for private DNS to
+          work at all.
+      - id: b
+        text: "The endpoint's security group is not allowing outbound traffic"
+        correct: false
+        correction: >
+          An endpoint's security group governs inbound traffic from your
+          instances. A problem there would cause calls to fail, not to silently
+          take the old path.
+      - id: c
+        text: "There is no route table entry pointing at the endpoint"
+        correct: false
+        correction: >
+          Interface endpoints are reached by IP through an ENI in the subnet —
+          no route needed. Route table entries are how *gateway* endpoints for
+          S3 and DynamoDB work.
+      - id: d
+        text: "The endpoint is in the wrong Availability Zones"
+        correct: false
+        correction: >
+          Both application subnets have an endpoint ENI, which is what you want.
+          A missing zone would produce failures in that zone, not a silent
+          global bypass.
+
+  - id: partner
+    kind: choice
+    title: The partner integration
+    body: >
+      A partner needs to call one internal API. They have sent a peering
+      request. Their VPC uses 10.0.0.0/16, which overlaps with prod-app.
+    options:
+      - id: a
+        text: "PrivateLink, exposing that one API as an endpoint service"
+        correct: true
+        correction: >
+          Right on both counts. There is no route between the two VPCs — the
+          partner gets an ENI in their own subnet — so the CIDR overlap is
+          irrelevant, and what you have shared is one service on one port in one
+          direction rather than network reachability to whatever the route
+          tables permit.
+      - id: b
+        text: "Ask them to re-address, then peer with narrow route table entries"
+        correct: false
+        correction: >
+          You would be asking a third party to renumber their network, then
+          relying on route tables that either side can widen with one edit. The
+          overlap is a signal that peering is the wrong tool here.
+      - id: c
+        text: "A Transit Gateway attachment for the partner's VPC"
+        correct: false
+        correction: >
+          Worse — that grants reachability to whatever the gateway's tables
+          permit, and Transit Gateway has the same overlapping-CIDR restriction
+          peering does.
+      - id: d
+        text: "Expose the API publicly with an IP allow-list"
+        correct: false
+        correction: >
+          It puts the API on the internet and relies on an address list that
+          changes. Reasonable if the partner were not on AWS; they are.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you built
+    body: >
+      A hub with four route tables expressing the reachability matrix, endpoints
+      that are actually used, and a partner integration that shares a service
+      rather than a network. The sandbox reaches nothing internal because the
+      table says so, not because nobody drew a line. Below is the configuration.
+    snippet:
+      lang: yaml
+      filename: network-segmentation.yaml
+      content: |
+        # Association picks the table an attachment uses for its OWN traffic.
+        # Propagation fills that table with routes to other attachments.
+        # Getting these the wrong way round is the usual source of surprises.
+
+        TransitGateway:
+          Type: AWS::EC2::TransitGateway
+          Properties:
+            # Off, deliberately: every association and propagation below is
+            # explicit. The defaults connect everything to everything.
+            DefaultRouteTableAssociation: disable
+            DefaultRouteTablePropagation: disable
+            DnsSupport: enable
+
+        # ── production: reaches shared services and on-premises ─────────
+        ProductionRouteTable:
+          Type: AWS::EC2::TransitGatewayRouteTable
+          Properties: { TransitGatewayId: !Ref TransitGateway }
+
+        ProdAppAssociation:
+          Type: AWS::EC2::TransitGatewayRouteTableAssociation
+          Properties:
+            TransitGatewayAttachmentId: !Ref ProdAppAttachment
+            TransitGatewayRouteTableId: !Ref ProductionRouteTable
+
+        SharedIntoProduction:
+          Type: AWS::EC2::TransitGatewayRouteTablePropagation
+          Properties:
+            TransitGatewayAttachmentId: !Ref SharedServicesAttachment
+            TransitGatewayRouteTableId: !Ref ProductionRouteTable
+
+        OnPremIntoProduction:
+          Type: AWS::EC2::TransitGatewayRouteTablePropagation
+          Properties:
+            TransitGatewayAttachmentId: !Ref VpnAttachment
+            TransitGatewayRouteTableId: !Ref ProductionRouteTable
+
+        # ── sandbox: associated, but nothing propagated into it ─────────
+        # Internet access comes from its own NAT and IGW, which are local.
+        # Adding a seventh VPC cannot change what the sandbox reaches.
+        SandboxRouteTable:
+          Type: AWS::EC2::TransitGatewayRouteTable
+          Properties: { TransitGatewayId: !Ref TransitGateway }
+
+        SandboxAAssociation:
+          Type: AWS::EC2::TransitGatewayRouteTableAssociation
+          Properties:
+            TransitGatewayAttachmentId: !Ref SandboxAAttachment
+            TransitGatewayRouteTableId: !Ref SandboxRouteTable
+
+        # ── free, and it removes S3 traffic from NAT processing entirely ──
+        S3Endpoint:
+          Type: AWS::EC2::VPCEndpoint
+          Properties:
+            VpcId: !Ref ProdAppVpc
+            ServiceName: !Sub 'com.amazonaws.\${AWS::Region}.s3'
+            VpcEndpointType: Gateway
+            RouteTableIds: [!Ref AppRouteTableA, !Ref AppRouteTableB]
+
+        # ── billed hourly, and useless without PrivateDnsEnabled ─────────
+        SecretsEndpoint:
+          Type: AWS::EC2::VPCEndpoint
+          Properties:
+            VpcId: !Ref ProdAppVpc
+            ServiceName: !Sub 'com.amazonaws.\${AWS::Region}.secretsmanager'
+            VpcEndpointType: Interface
+            PrivateDnsEnabled: true
+            SubnetIds: [!Ref AppSubnetA, !Ref AppSubnetB]
+            SecurityGroupIds: [!Ref EndpointSecurityGroup]

@@ -1,0 +1,256 @@
+id: the-key-that-walked
+title: "The key that walked"
+domain: secure
+difficulty: hard
+brief: >
+  At 06:40 an automated scan flags a long-lived access key belonging to a
+  deployment user in a public GitHub repository. The commit is four days old.
+  Your CloudTrail is on, your security contact is awake, and the first thing
+  three people suggest is deleting the user. Work the incident in the order
+  that keeps evidence and stops damage.
+timeLimitSeconds: 1500
+concepts: [access-key, iam-principal, cloudtrail, sts-assume-role, least-privilege, iam-role]
+modules: [account-security, monitoring-scaling]
+
+tasks:
+  - id: first-move
+    prompt: >
+      06:42. You have the access key id and confirmation it is live. What is
+      the first action?
+    points: 10
+    options:
+      - id: a
+        text: "Deactivate the access key"
+        correct: true
+        why: >
+          Deactivating stops the credential immediately, is reversible, and
+          leaves the user, its policies and its CloudTrail history intact for
+          the investigation. It is the fastest containment that destroys no
+          evidence.
+      - id: b
+        text: "Delete the IAM user"
+        correct: false
+        why: >
+          It contains the damage and simultaneously destroys the attached
+          policies you need to work out what the key could reach, and breaks
+          whatever legitimate pipeline was using it.
+        constraint_flip: >
+          Deletion is right at the end of the incident, once you know what the
+          user could do, have rotated the pipeline onto a role, and have
+          exported what you need.
+      - id: c
+        text: "Attach an explicit deny-all policy to the user"
+        correct: false
+        why: >
+          It works, and it is slower and more error-prone than the one-click
+          action built for exactly this, while leaving a confusing policy
+          behind for the next person to read.
+        constraint_flip: >
+          A deny-all boundary is the right tool when you must freeze a *role*
+          used by many principals and cannot simply revoke a single credential.
+      - id: d
+        text: "Open CloudTrail and establish what the key did first"
+        correct: false
+        why: >
+          Investigation before containment leaves the attacker working while
+          you read. The log is not going anywhere; the access is.
+        constraint_flip: >
+          Investigate first only when the credential is already known to be
+          inert — an expired key or one in an account with no live resources —
+          and understanding beats a redundant action.
+    hints:
+      - text: >
+          Rank the candidate actions by two axes: how fast they stop access,
+          and how much they destroy.
+    debrief: >
+      Contain, then investigate, then eradicate. Deactivation wins the first
+      step because it is instant, reversible, and evidence-preserving.
+
+  - id: blast-radius
+    prompt: >
+      06:48, key deactivated. Here is what the user could do. What is the
+      actual blast radius?
+    artifact:
+      label: "Policies attached to deploy-ci-user"
+      lang: json
+      content: |
+        [
+          { "PolicyName": "AmazonS3FullAccess" },
+          { "PolicyName": "deploy-assume",
+            "Statement": { "Effect": "Allow", "Action": "sts:AssumeRole",
+                           "Resource": "arn:aws:iam::*:role/deploy-*" } }
+        ]
+    points: 15
+    options:
+      - id: a
+        text: "Every bucket in this account, plus everything any deploy-* role in any account trusting this user can do"
+        correct: true
+        why: >
+          The AssumeRole grant is the one that matters. Its blast radius is not
+          this user's permissions but the union of every role whose trust
+          policy accepts this principal — which may include production accounts
+          this user never appears in.
+      - id: b
+        text: "Every bucket in this account — the AssumeRole line grants nothing without a matching trust policy"
+        correct: false
+        why: >
+          A trust policy is required, but the incident question is whether one
+          exists, not whether one is required. Assuming none does is the
+          assumption that turns an S3 incident into a production one.
+        constraint_flip: >
+          Correct if you have already enumerated the trust policies of every
+          deploy-* role and confirmed none names this user — which is the very
+          next thing to do.
+      - id: c
+        text: "Only the buckets the pipeline normally touches, since that is all it ever used"
+        correct: false
+        why: >
+          Blast radius is what the credential *could* do, not what it did. The
+          attacker was not bound by the pipeline's habits.
+        constraint_flip: >
+          What it actually did is the right frame for the *impact* assessment
+          you write afterwards — the evidence question, not the containment
+          question.
+      - id: d
+        text: "Nothing, because the key was only four days old and CloudTrail shows no unusual calls"
+        correct: false
+        why: >
+          Absence of unusual calls in this account is not absence of use — a
+          role assumed into another account logs there, and the reconnaissance
+          that precedes use is often indistinguishable from normal reads.
+        constraint_flip: >
+          A clean CloudTrail across all accounts in the organisation, checked
+          for the whole exposure window, does support a low-impact finding.
+    hints:
+      - text: >
+          One of these two policies has a wildcard in its Resource. Follow it.
+      - text: >
+          Ask what sts:AssumeRole on role/deploy-* across all accounts is worth
+          to someone.
+    debrief: >
+      Radius is the transitive closure of what a credential can reach, and
+      AssumeRole is the edge that crosses account boundaries. Enumerate the
+      trust policies before you write "contained".
+
+  - id: the-log-question
+    prompt: >
+      You need to know whether the key was used by anyone but the pipeline.
+      Which CloudTrail field settles it fastest?
+    points: 15
+    options:
+      - id: a
+        text: "sourceIPAddress and userAgent on events with that accessKeyId, compared against the CI runner's known egress"
+        correct: true
+        why: >
+          The key id ties events to the credential, and the source IP tells you
+          whether the caller was your build fleet or somebody else. It is the
+          one comparison that separates legitimate use from theft without
+          needing to interpret the actions themselves.
+      - id: b
+        text: "eventName, looking for calls the pipeline never makes"
+        correct: false
+        why: >
+          It finds a competent attacker only after they have done something
+          obvious. Reconnaissance looks exactly like the reads your pipeline
+          already performs.
+        constraint_flip: >
+          It is the right filter once you have a suspect window from the IP
+          analysis and want to know what was actually done in it.
+      - id: c
+        text: "errorCode, since failed calls indicate someone probing permissions"
+        correct: false
+        why: >
+          Useful and secondary. A denial storm is a strong signal, but its
+          absence proves nothing, and your own pipeline generates denials too.
+        constraint_flip: >
+          Filtering on AccessDenied is the fastest way to *find* an unknown
+          compromise when you have no key id to start from — which is the
+          opposite of the situation here.
+      - id: d
+        text: "readOnly, to separate reconnaissance from damage"
+        correct: false
+        why: >
+          It is a useful triage dimension, not an attribution one. It cannot
+          tell you who made the call.
+        constraint_flip: >
+          It is exactly the field to sort on when writing the impact statement
+          — was anything mutated? — after attribution is settled.
+    hints:
+      - text: >
+          You are trying to answer "was this us?", not "what was done?".
+    debrief: >
+      Attribution first, then actions. accessKeyId narrows to the credential;
+      sourceIPAddress and userAgent tell you whether the caller was yours.
+
+  - id: never-again
+    prompt: >
+      The pipeline needs credentials tomorrow. What do you replace the
+      long-lived key with?
+    points: 15
+    options:
+      - id: a
+        text: "An IAM role assumed via OIDC federation from the CI provider, with a trust policy scoped to that repository and branch"
+        correct: true
+        why: >
+          There is no key to leak. The CI provider presents a short-lived
+          token, the trust policy pins which repository and branch may exchange
+          it, and every credential expires in under an hour.
+      - id: b
+        text: "A new access key, rotated automatically every 30 days"
+        correct: false
+        why: >
+          Rotation shortens the window; it does not remove the secret. A key
+          committed on day one of its window is live for the rest of it.
+        constraint_flip: >
+          Rotated keys are the correct answer for a caller that genuinely
+          cannot federate — an on-premises tool with no OIDC support and no
+          path to Roles Anywhere.
+      - id: c
+        text: "The same key, stored in Secrets Manager and injected at build time"
+        correct: false
+        why: >
+          Secrets Manager protects the key at rest and in distribution. It does
+          nothing about the key being printed, logged, or committed by the job
+          that receives it — which is how this one escaped.
+        constraint_flip: >
+          It is the right store for the credentials the pipeline hands to
+          *third parties* that cannot use IAM at all — a SaaS API token, say.
+      - id: d
+        text: "An EC2 instance profile on a self-hosted runner"
+        correct: false
+        why: >
+          It removes the static key, and it grants those permissions to
+          anything that runs on that instance, including a pull request's
+          untrusted build.
+        constraint_flip: >
+          Perfectly sound for a private runner that only ever executes trusted
+          branches, where the instance boundary is a real boundary.
+    hints:
+      - text: >
+          The best secret is the one that does not exist.
+      - text: >
+          Ask what the CI provider can prove about itself, and to whom.
+    debrief: >
+      The lesson is not "rotate faster". It is that a credential which can be
+      committed will eventually be committed, so remove the credential.
+
+reference:
+  summary: >
+    Contain reversibly, scope the radius through AssumeRole rather than through
+    the obvious policy, attribute with the key id and source IP, then remove
+    the class of credential rather than the instance of it.
+  decisions:
+    - label: "Containment"
+      choice: "Deactivate the key — instant, reversible, evidence-preserving"
+    - label: "Blast radius"
+      choice: "S3 in this account plus every deploy-* role in any account trusting the user"
+    - label: "Attribution"
+      choice: "accessKeyId + sourceIPAddress + userAgent against known CI egress"
+    - label: "Remediation"
+      choice: "OIDC federation to a role, trust policy pinned to repo and branch"
+
+reference_links:
+  - label: "Responding to a compromised access key"
+    url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html"
+  - label: "Create an OIDC identity provider"
+    url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html"

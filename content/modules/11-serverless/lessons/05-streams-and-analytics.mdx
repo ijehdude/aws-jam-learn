@@ -1,0 +1,99 @@
+---
+slug: streams-and-analytics
+title: Streams and delivery
+summary: When retained history is worth the extra thought, and the difference between a stream and a delivery pipe.
+estimatedMinutes: 11
+concepts: [kinesis, firehose, event-driven, idempotency]
+---
+
+A queue is a hand-off: once the message is processed it is gone. A stream is a log: the data stays for the retention period, and consumers keep their own position in it.
+
+That single difference is worth the extra concepts when — and only when — you need it.
+
+## When a stream earns its place
+
+Three requirements, any one of which points at Kinesis:
+
+1. **Replay.** A consumer had a bug for six hours. With a stream you fix it and re-read from where things went wrong. With a queue those messages are gone.
+2. **Several consumers at different speeds.** A real-time dashboard reading the head of the stream while a batch job trundles along an hour behind, neither affecting the other.
+3. **Ordering per key, at scale.** Guaranteed within a shard, chosen by partition key.
+
+If none of those applies, a queue or a topic is simpler and cheaper.
+
+<Callout type="gotcha">
+The metric that matters is **iterator age**: how far behind the newest record a consumer is. A rising iterator age means the consumer is falling behind, and once it exceeds the retention period, data is lost silently. It is the single most important Kinesis alarm and it is frequently not configured.
+</Callout>
+
+## Kinesis Data Streams versus Firehose
+
+Constantly confused, and they do different jobs.
+
+<Compare
+  columns={['Kinesis Data Streams', 'Kinesis Data Firehose']}
+  rows={[
+    { label: 'What it is', values: ['A retained, replayable stream', 'A buffered delivery pipe'] },
+    { label: 'You write', values: ['Consumer code', 'Nothing — it delivers'] },
+    { label: 'Retention', values: ['24 hours to 365 days', 'None — it is in flight'] },
+    { label: 'Replay', values: ['Yes', 'No'] },
+    { label: 'Destinations', values: ['Anything you write', 'S3, Redshift, OpenSearch, Splunk, HTTP'] },
+    { label: 'Latency', values: ['Sub-second', 'Buffered — 60 seconds or 1 MB minimum'] },
+    { label: 'Scaling', values: ['Shards you manage, or on-demand', 'Automatic'] },
+  ]}
+  chooseWhen={[
+    'You need replay, multiple independent consumers, or ordering per key.',
+    'You just need the data in S3 or a warehouse and do not want to write a consumer.',
+  ]}
+/>
+
+They compose: a Data Stream for the consumers that need replay, with a Firehose attached as one more consumer writing everything to S3 for the data lake.
+
+<Callout type="cost">
+Firehose is dramatically cheaper than writing a Lambda consumer that batches to S3 yourself, once you count the function duration, the S3 PUT requests for small objects, and the code to maintain. If the requirement is "get this into S3", Firehose is nearly always the answer.
+</Callout>
+
+## Shards and partition keys
+
+A shard is a unit of capacity: 1 MB/s or 1,000 records per second in, 2 MB/s out. The partition key decides which shard a record lands on.
+
+A low-cardinality partition key concentrates traffic on one shard while the others idle — the DynamoDB hot partition problem, in a different service, with the same fix: a higher-cardinality key, or a suffix to spread one logical key across several shards.
+
+<Snippet
+  lang="bash"
+  filename="stream-health.sh"
+  code={`# How far behind is the consumer? The most important Kinesis alarm.
+aws cloudwatch get-metric-statistics --namespace AWS/Kinesis \\
+  --metric-name GetRecords.IteratorAgeMilliseconds \\
+  --dimensions Name=StreamName,Value=orders \\
+  --start-time "$(date -u -v-3H +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+  --period 300 --statistics Maximum
+
+# Is one shard doing all the work? A hot partition key looks like this.
+aws cloudwatch get-metric-statistics --namespace AWS/Kinesis \\
+  --metric-name WriteProvisionedThroughputExceeded \\
+  --dimensions Name=StreamName,Value=orders \\
+  --period 300 --statistics Sum \\
+  --start-time "$(date -u -v-3H +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time   "$(date -u +%Y-%m-%dT%H:%M:%SZ)"`}
+/>
+
+## Enhanced fan-out
+
+By default consumers share a shard's 2 MB/s of read throughput, so five consumers get 400 KB/s each. **Enhanced fan-out** gives each consumer its own dedicated 2 MB/s and pushes records rather than being polled, at additional cost.
+
+The tell in a requirement: several consumers, and one of them is latency-sensitive.
+
+<Decision
+  question="A team needs every clickstream event delivered to S3 for the data lake, with no processing and no replay requirement. What do they use?"
+  options={[
+    { id: 'a', text: 'Kinesis Data Firehose delivering directly to S3' },
+    { id: 'b', text: 'Kinesis Data Streams with a Lambda consumer writing to S3' },
+    { id: 'c', text: 'SQS with a Lambda consumer writing to S3' },
+  ]}
+  answer="a"
+  reveal="(b) and (c) both work and both mean writing, deploying and maintaining a consumer to do something a managed service does — and both produce many small S3 objects unless you also write the batching, which is exactly the part Firehose handles. (a) buffers, optionally converts to Parquet, partitions by time and delivers, with no code at all. Add a Data Stream in front only when replay or a second independent consumer becomes a requirement."
+/>
+
+## The decision this enables
+
+You reach for a stream when replay, independent consumers or per-key ordering is genuinely required — and for Firehose when the requirement is simply "get this into S3", which is most of the time.

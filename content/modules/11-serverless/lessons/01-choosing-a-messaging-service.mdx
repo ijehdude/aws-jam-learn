@@ -1,0 +1,100 @@
+---
+slug: choosing-a-messaging-service
+title: Queue, topic, bus or stream
+summary: Four services that all "decouple things", and the single question that picks between them.
+estimatedMinutes: 13
+concepts: [event-driven, sqs, sns, eventbridge, kinesis]
+---
+
+"Just use a queue" is four different suggestions. This lesson is the question that tells them apart.
+
+<Diagram id="messaging-choice" />
+
+## The question
+
+> **Does each message need one handler, or a copy for several?**
+
+One handler is a **work queue** — SQS. Several is **fan-out** — SNS, or EventBridge when which consumers get it depends on the content.
+
+Then a second question, only if the first was "several":
+
+> **Do consumers need to re-read history, or read at their own speed?**
+
+If yes, that is a **stream** — Kinesis. A queue deletes a message once it is processed; a stream retains it, so a new consumer can start from the beginning and a slow one can fall behind without losing anything.
+
+<Callout type="gotcha">
+The classic mistake is fanning out through a queue: one SQS queue with three consumers attached. Each message goes to exactly **one** of them, so instead of billing, warehouse and analytics all seeing the order, each order is randomly handled by one of the three. It looks correct in testing with one consumer running.
+</Callout>
+
+## The four, compared
+
+<Compare
+  columns={['SQS', 'SNS', 'EventBridge', 'Kinesis']}
+  rows={[
+    { label: 'Delivery', values: ['One consumer', 'Every subscriber', 'Every matching rule target', 'Every consumer, independently'] },
+    { label: 'Retained after reading', values: ['No — deleted', 'No', 'No', 'Yes, for the retention period'] },
+    { label: 'Routing', values: ['n/a', 'Topic-level, with attribute filters', 'Content-based rules on the event body', 'By partition key'] },
+    { label: 'Ordering', values: ['FIFO queues only', 'FIFO topics only', 'No', 'Per shard'] },
+    { label: 'Replay', values: ['No', 'No', 'Archive and replay', 'Yes, natively'] },
+    { label: 'Consumer keeps position', values: ['No', 'No', 'No', 'Yes'] },
+    { label: 'Buffers a slow consumer', values: ['Yes — that is the point', 'No', 'No', 'Yes'] },
+  ]}
+  chooseWhen={[
+    'Work must be done once, and the producer should not wait for it.',
+    'Several independent consumers each need every event, with simple routing.',
+    'AWS services are the source, or which consumers care depends on the content.',
+    'Consumers read at different speeds, or history must be re-readable.',
+  ]}
+/>
+
+## The durable fan-out shape
+
+The pattern worth memorising: **topic, then a queue per consumer.**
+
+<Snippet
+  lang="text"
+  filename="fan-out.txt"
+  code={`order placed
+     │
+     ▼
+  SNS topic  (or EventBridge bus, if routing depends on content)
+     ├──▶ billing queue    ──▶ billing consumer    ──▶ billing DLQ
+     ├──▶ warehouse queue  ──▶ warehouse consumer  ──▶ warehouse DLQ
+     └──▶ analytics queue  ──▶ analytics consumer  ──▶ analytics DLQ
+
+Why a queue per consumer rather than the topic calling each directly:
+
+  · a slow consumer builds a backlog instead of losing deliveries
+  · a broken consumer does not affect the other two
+  · each has its own DLQ, so a poison message is attributable
+  · you can replay one consumer's backlog without touching the others`}
+/>
+
+A topic delivering straight to a Lambda function looks simpler and has a sharp edge: if the function is throttled or erroring, SNS retries a fixed number of times and then the message is gone. There is nothing holding it.
+
+<Callout type="cost">
+The queue-per-consumer shape costs almost nothing — SQS is billed per request and the requests would have happened anyway. It buys independent failure, independent backlog and independent replay. It is one of the best value patterns in AWS.
+</Callout>
+
+## Where the others fit
+
+**EventBridge** is the right bus when AWS services are the source (they publish there natively) or when routing depends on the event body. A rule matching `{"detail": {"amount": [{"numeric": [">", 10000]}]}}` sends only large orders to the fraud service.
+
+**Kinesis** is right when order matters per key, when several consumers read at genuinely different rates, or when replay is a requirement. It costs more thought — shards, partition keys, iterator age — and it is the only one of the four that gives you history.
+
+**Amazon MQ** exists for applications that already speak JMS, AMQP or MQTT and are being migrated rather than rewritten. It is a lift-and-shift answer, not a design one.
+
+<Decision
+  question="An order must be seen by billing, warehouse and analytics. A developer proposes one SQS queue with all three services polling it. What happens?"
+  options={[
+    { id: 'a', text: 'Each service processes every order' },
+    { id: 'b', text: 'Each order is processed by exactly one of the three, at random' },
+    { id: 'c', text: 'The queue rejects the second and third consumer' },
+  ]}
+  answer="b"
+  reveal="(c) would at least be loud — SQS happily accepts any number of consumers, which is what makes this so easy to ship. (a) is what the developer expects and describes a topic, not a queue: a queue delivers each message once, so three consumers compete and roughly a third of orders reach each. The failure is silent and looks fine in testing with one consumer running. The fix is a topic with a queue per consumer, which keeps the buffering while giving each service its own copy."
+/>
+
+## The decision this enables
+
+You can answer "just use a queue" with a question of your own — one handler or several? — and pick the service from the answer rather than from familiarity.

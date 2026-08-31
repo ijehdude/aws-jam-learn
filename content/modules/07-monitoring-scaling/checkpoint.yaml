@@ -1,0 +1,16 @@
+module: monitoring-scaling
+title: "Monitoring & Scaling — checkpoint"
+passScore: 70
+items:
+  - mon-lb-static-ip-01
+  - mon-lb-choice-02
+  - mon-health-check-cascade-03
+  - mon-health-check-type-04
+  - mon-scaling-metric-05
+  - mon-scaling-overshoot-06
+  - mon-missing-metric-07
+  - mon-alarm-symptom-08
+  - mon-missing-data-09
+  - mon-eventbridge-vs-poll-10
+  - mon-metric-cardinality-11
+  - mon-scaling-policy-order-15

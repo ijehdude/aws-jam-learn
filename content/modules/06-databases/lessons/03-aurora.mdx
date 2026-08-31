@@ -1,0 +1,91 @@
+---
+slug: aurora
+title: Aurora
+summary: What the shared storage layer changes, why failover is faster, and the cases where plain RDS is still the better answer.
+estimatedMinutes: 11
+concepts: [aurora, rds, read-replica, multi-az]
+---
+
+Aurora is MySQL- and PostgreSQL-compatible, and underneath it is a different database. The compute layer is separated from a distributed storage layer that replicates every write **six ways across three Availability Zones**.
+
+That one architectural change explains nearly everything else about it.
+
+## What the storage layer buys
+
+<Compare
+  columns={['RDS (MySQL/PostgreSQL)', 'Aurora']}
+  rows={[
+    { label: 'Storage', values: ['An EBS volume, replicated to the standby', 'Distributed, 6 copies across 3 AZs'] },
+    { label: 'Replica lag', values: ['Seconds — a full replication stream', 'Usually under 100 ms — replicas read the same storage'] },
+    { label: 'Failover time', values: ['60-120 seconds', 'Typically under 30 seconds'] },
+    { label: 'Read replicas', values: ['Up to 15, each with its own copy of the data', 'Up to 15, all sharing one storage layer'] },
+    { label: 'Storage growth', values: ['Provisioned, resized deliberately', 'Automatic, to 128 TB'] },
+    { label: 'Backtrack', values: ['Restore to a new instance', 'Rewind the cluster in place (MySQL)'] },
+    { label: 'Cost', values: ['Lower for small, steady workloads', 'Higher baseline; storage billed for what is used'] },
+  ]}
+  chooseWhen={[
+    'A small or steady workload where the extra baseline cost is not repaid, or you need an engine version or extension Aurora does not carry.',
+    'You need faster failover, more read throughput, or storage that grows without a maintenance window.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Aurora replicas share the storage layer, so adding one does not copy the data — which is why they come up in minutes rather than hours and lag by milliseconds. It also means storage failure is not something a replica protects you from; the six-way replication does that.
+</Callout>
+
+## The endpoints matter
+
+Aurora gives a cluster several endpoints, and using the wrong one is a common source of load imbalance:
+
+- **Cluster endpoint** — always points at the writer. Follows failover automatically.
+- **Reader endpoint** — load-balances across all replicas. Use this for read traffic.
+- **Custom endpoints** — a named subset of instances, for sending reporting to the two large replicas and application traffic to the small ones.
+- **Instance endpoints** — one specific instance. Useful for diagnostics, dangerous in application configuration because it does not follow failover.
+
+<Callout type="exam">
+"The application connects to a specific instance endpoint" is a defect in any scenario that also mentions failover. After a failover that endpoint points at a replica, and writes fail.
+</Callout>
+
+## Serverless v2
+
+Aurora Serverless v2 scales capacity in fine increments, in place, without dropping connections. You set a minimum and maximum in Aurora Capacity Units and it moves between them with demand.
+
+<Compare
+  columns={['Provisioned Aurora', 'Aurora Serverless v2']}
+  rows={[
+    { label: 'Capacity', values: ['Fixed instance class', 'Scales between a min and a max'] },
+    { label: 'Cost when idle', values: ['Full instance price', 'The minimum capacity you set'] },
+    { label: 'Cost when busy', values: ['Fixed', 'Higher per unit than provisioned'] },
+    { label: 'Best for', values: ['Steady, predictable load', 'Spiky, unpredictable, or development'] },
+    { label: 'Commitment discounts', values: ['Reserved Instances available', 'Not available'] },
+  ]}
+  chooseWhen={[
+    'Load is steady enough to size, and a commitment discount is worth having.',
+    'Load is unpredictable, or the database spends much of the day nearly idle.',
+  ]}
+/>
+
+<Callout type="cost">
+Aurora storage is billed for what you use and, importantly, the high-water mark is not reclaimed in older versions — deleting data does not always shrink the bill immediately. Worth checking before assuming a purge will reduce cost.
+</Callout>
+
+## Global Database
+
+Aurora Global Database replicates to secondary Regions with typical lag under a second, using the storage layer rather than a logical replication stream. Promotion of a secondary Region takes about a minute.
+
+That makes it the answer when the requirement is a cross-Region RTO in minutes and an RPO in seconds — a combination ordinary cross-Region read replicas cannot reach.
+
+<Decision
+  question="An application connects to an Aurora cluster using the writer instance's own endpoint. What happens after a failover?"
+  options={[
+    { id: 'a', text: 'Nothing — the endpoint follows the writer role' },
+    { id: 'b', text: 'Writes begin failing, because that endpoint now points at a replica' },
+    { id: 'c', text: 'The application reconnects automatically to the new writer' },
+  ]}
+  answer="b"
+  reveal="This is the trap in almost every Aurora scenario. Only the *cluster* endpoint follows the writer role — that is what it is for. An instance endpoint names one specific instance, and after failover that instance is a reader, so writes get an error about a read-only connection. (a) and (c) both describe what the cluster endpoint does, which is exactly why the mistake is so easy to make and so hard to spot in a config file."
+/>
+
+## The decision this enables
+
+You can say what Aurora is actually buying — faster failover, cheaper replicas, elastic storage — and recognise the endpoint mistake that turns a well-designed cluster into an outage.

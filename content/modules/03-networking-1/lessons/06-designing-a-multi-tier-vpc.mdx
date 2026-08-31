@@ -1,0 +1,95 @@
+---
+slug: designing-a-multi-tier-vpc
+title: Designing a multi-tier VPC
+summary: Assemble everything from this module into a reference architecture, then walk the payments scenario from the module frame end to end.
+estimatedMinutes: 13
+concepts: [multi-tier-vpc, address-planning, sg-referencing, nat-gateway, private-subnet]
+---
+
+Everything so far has been a component. This lesson is the assembly, and it is the exact target the lab asks you to build.
+
+<Diagram id="multi-tier-vpc" />
+
+## Reading the reference architecture
+
+Walk it in the order a request does.
+
+<Diagram id="multi-tier-vpc" highlight="step-5" />
+
+Traffic enters through the **internet gateway**, which attaches to the VPC. Only the public subnets have a `0.0.0.0/0` route to it, so it is the single door in and only two subnets open onto it.
+
+<Diagram id="multi-tier-vpc" highlight="step-2" />
+
+The **public subnets** hold load balancer nodes and one NAT gateway each. Nothing with data in it lives here.
+
+<Diagram id="multi-tier-vpc" highlight="step-3" />
+
+The **private app subnets** route `0.0.0.0/0` to the NAT gateway *in their own zone*. Cross-zone would work and would both cost more and create a dependency on a zone the tier does not otherwise need.
+
+<Diagram id="multi-tier-vpc" highlight="step-4" />
+
+The **private data subnets** have no default route at all. A database does not need to reach the internet, and the cheapest way to guarantee it never does is to give it nowhere to go.
+
+<Diagram id="multi-tier-vpc" highlight="step-6" />
+
+The **security group chain** is what actually enforces the tiering: `sg-alb` is the only source allowed into `sg-app` on 8080, and `sg-app` is the only source allowed into `sg-db` on 5432.
+
+<Callout type="security">
+Subnets and route tables control *reachability*. Security groups control *authorisation*. Both are required. A private subnet with a wide-open security group is still a lateral-movement problem the moment anything in the VPC is compromised.
+</Callout>
+
+## Back to the frame
+
+> Your company's new payments service must never be reachable from the public internet, but it needs to pull security patches nightly. You have one VPC and a 30-minute deployment window.
+
+Three requirements, three decisions:
+
+**"Never reachable from the public internet"** → private subnets, and no `0.0.0.0/0` route to an internet gateway. Reachability is a routing property, so solve it in the route table rather than hoping a firewall rule holds.
+
+**"Needs to pull security patches nightly"** → a `0.0.0.0/0` route to a NAT gateway. Outbound-initiated only, so the service stays unreachable while still reaching out.
+
+**"30-minute deployment window"** → the NAT gateway must not be a single point of failure. One per AZ, each private route table pointing at its own. A zone failure during the window must not take patching down with it.
+
+<Compare
+  columns={['NAT gateway per AZ', 'One shared NAT gateway']}
+  rows={[
+    { label: 'Zone failure', values: ['Other zones unaffected', 'All private subnets lose egress'] },
+    { label: 'Hourly cost', values: ['One charge per zone', 'One charge'] },
+    { label: 'Data processing cost', values: ['Zone-local, no cross-AZ transfer', 'Cross-AZ transfer charged on top'] },
+    { label: 'Route tables needed', values: ['One private table per zone', 'One shared private table'] },
+  ]}
+  chooseWhen={[
+    'Outbound access is on the critical path — patching windows, licence checks, payment processors, anything with an SLA.',
+    'A development or test environment where an hour of lost egress is an inconvenience rather than an incident.',
+  ]}
+/>
+
+<Callout type="cost">
+The per-AZ pattern looks more expensive on the hourly line and often is not, once cross-AZ data processing charges are counted. Price both before assuming the shared gateway is the cheap option.
+</Callout>
+
+## The pre-flight checklist
+
+Before any VPC design leaves your hands:
+
+1. Does the CIDR collide with on-prem or any VPC this might ever peer with?
+2. Does every tier exist in at least two Availability Zones?
+3. Is every subnet explicitly associated with a route table you named?
+4. Does the data tier have a default route it does not need?
+5. Do security groups reference each other rather than CIDR ranges?
+6. Is there exactly one path in, and do you know what is standing on it?
+
+<Decision
+  question="A reviewer notes the data subnets have 0.0.0.0/0 → nat-a, matching the app subnets. The database does not call any external service. What should change?"
+  options={[
+    { id: 'a', text: 'Nothing — an unused route is harmless' },
+    { id: 'b', text: 'Remove the default route from the data subnets entirely' },
+    { id: 'c', text: 'Point the data subnets at their own dedicated NAT gateway' },
+  ]}
+  answer="b"
+  reveal="(a) is the common answer and the wrong one: an unused route is a standing capability, and exfiltration and crypto-mining both depend on egress existing. (c) adds a gateway, a charge and an availability dependency to serve traffic that should not exist. (b) removes the capability outright. If the database later needs a specific endpoint, a VPC endpoint gives it that one destination without opening general egress — which is exactly the module 10 conversation."
+/>
+
+## The decision this enables
+
+You can now take a written requirement and produce a subnet plan, a routing plan and a security group chain that satisfy it — and, more usefully, explain which line of which table enforces which sentence of the requirement.

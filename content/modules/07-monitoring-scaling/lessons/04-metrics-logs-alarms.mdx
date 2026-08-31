@@ -1,0 +1,134 @@
+---
+slug: metrics-logs-alarms
+title: Metrics, logs and alarms
+summary: What CloudWatch collects by default, what it does not, and how to write an alarm somebody would want to be woken by.
+estimatedMinutes: 13
+concepts: [cloudwatch-metric, cloudwatch-logs, cloudwatch-alarm, observability]
+---
+
+CloudWatch is three things that people treat as one: a metric store, a log store, and an alarm engine that reacts to either.
+
+## What you get without doing anything
+
+Every AWS service publishes metrics automatically, from **outside** the resource. That word decides which metrics exist.
+
+<Compare
+  columns={['Free, from the hypervisor', 'Needs the CloudWatch agent']}
+  rows={[
+    { label: 'EC2', values: ['CPU, network, EBS ops, status checks', 'Memory, disk usage, processes, custom metrics'] },
+    { label: 'Why', values: ['Visible from outside the instance', 'Requires something running inside the guest'] },
+    { label: 'Consequence', values: ['Right-sizing on CPU alone is half the evidence', 'Memory is the half that causes the outage'] },
+  ]}
+  chooseWhen={[
+    'A quick look at whether something is obviously wrong.',
+    'Any decision about instance size, or any workload where memory is the constraint.',
+  ]}
+/>
+
+<Callout type="gotcha">
+Memory utilisation is not an EC2 metric. It is the single most commonly assumed metric that does not exist by default, and it is why fleets get right-sized on CPU and then start OOM-killing.
+</Callout>
+
+Resolution matters too: standard metrics are one-minute; **high-resolution** custom metrics go to one second and cost more. Anything shorter than a minute is invisible at standard resolution, which is why a 40-second spike that timed out every request can leave no trace.
+
+## Logs, and getting value from them
+
+CloudWatch Logs stores log events in groups and streams, with a retention period per group.
+
+<Callout type="cost">
+The default retention is **never expire**. A busy log group accumulates indefinitely and becomes a real line on the bill. Setting retention on every log group is a five-minute job that keeps paying, and it is nearly always missed on log groups created automatically by services.
+</Callout>
+
+Two features turn logs from an archive into a tool:
+
+- **Metric filters** turn a log pattern into a metric you can alarm on. Counting `ERROR` lines and alarming on the rate is often more useful than any infrastructure metric.
+- **Logs Insights** is a query language over log groups, for the questions you did not anticipate.
+
+<Snippet
+  lang="text"
+  filename="insights.txt"
+  code={`# Slowest requests in the last hour, with the path that caused them
+fields @timestamp, duration_ms, path, status
+| filter duration_ms > 1000
+| sort duration_ms desc
+| limit 50
+
+# Error rate per minute — the shape tells you whether it is a spike or a trend
+fields @timestamp
+| filter level = "ERROR"
+| stats count() as errors by bin(1m)
+
+# Which customer is generating the load
+fields customer_id
+| stats count() as requests by customer_id
+| sort requests desc
+| limit 20`}
+/>
+
+## Alarms worth being woken by
+
+Most alarm fatigue comes from alarming on causes rather than on symptoms.
+
+<Compare
+  columns={['Alarming on a cause', 'Alarming on a symptom']}
+  rows={[
+    { label: 'Example', values: ['CPU > 80% for 5 minutes', 'p99 latency > 2 s, or 5xx rate > 1%'] },
+    { label: 'When it fires', values: ['Often, including when nothing is wrong', 'When users are affected'] },
+    { label: 'Actionable at 3 a.m.', values: ['Rarely — high CPU may be correct', 'Yes'] },
+    { label: 'Misses problems', values: ['Anything not caused by CPU', 'Little that matters'] },
+    { label: 'Good for', values: ['Dashboards and scaling policies', 'Paging a human'] },
+  ]}
+  chooseWhen={[
+    'Driving automation — a scaling policy should absolutely watch CPU.',
+    'Waking someone up. If a user would not notice, it is not a page.',
+  ]}
+/>
+
+Back to the module frame: *"CPU high on production"* at 02:14 is a cause alarm. It tells nobody whether users were affected. The alarm that should have fired — if anything should have — is the 5xx rate or the p99 latency, and if neither moved then nothing needed a page.
+
+Three details that make alarms behave:
+
+<Snippet
+  lang="yaml"
+  filename="alarm.yaml"
+  code={`HighErrorRate:
+  Type: AWS::CloudWatch::Alarm
+  Properties:
+    MetricName: HTTPCode_Target_5XX_Count
+    Namespace: AWS/ApplicationELB
+    Statistic: Sum
+    Period: 60
+    EvaluationPeriods: 5
+    DatapointsToAlarm: 3        # 3 of 5 — survives a single noisy minute
+    Threshold: 20
+    ComparisonOperator: GreaterThanThreshold
+    # Overnight there may be no requests at all. Without this, "no data"
+    # becomes an alarm and pages someone about silence.
+    TreatMissingData: notBreaching
+    AlarmActions: [!Ref PagerTopic]
+    OKActions: [!Ref PagerTopic]   # tell people when it clears, too`}
+/>
+
+**Composite alarms** are the other half: alarm only when the error rate is high *and* the deployment is not in progress, so a routine deploy does not page anyone.
+
+## The other two logs
+
+- **CloudTrail** records who called which API. It is the answer to "who deleted it", and it should go to a separate account nobody can write to.
+- **VPC Flow Logs** record accepted and rejected traffic. They are how you find out whether a security group is silently dropping something.
+
+Neither is a substitute for the other, and neither is an application log.
+
+<Decision
+  question="A team's pager fires nightly with 'CPU high on production'. Investigation shows the fleet scaled correctly each time and no user was affected. What do you change?"
+  options={[
+    { id: 'a', text: 'Raise the CPU threshold from 80% to 90%' },
+    { id: 'b', text: 'Delete the alarm and alert on 5xx rate and p99 latency instead' },
+    { id: 'c', text: 'Route the alarm to a ticket queue rather than the pager' },
+  ]}
+  answer="b"
+  reveal="(a) makes the alarm fire less often while still measuring something nobody needs woken for — it postpones the problem to the next busy night. (c) is honest triage and leaves the team with a queue of tickets that say nothing happened. (b) is the actual fix: high CPU with correct scaling and no user impact is the system working. The alarm is measuring a cause, and pages should measure symptoms. Keep the CPU metric for the dashboard and the scaling policy, where it belongs."
+/>
+
+## The decision this enables
+
+For any alarm you can ask two questions: **would a user notice this**, and **is there something the person woken up could actually do?** If either answer is no, it is a dashboard, not a page.

@@ -1,0 +1,945 @@
+# Module 7 — Monitoring & Scaling.
+
+- id: mon-lb-static-ip-01
+  type: scenario
+  module: monitoring-scaling
+  domain: performant
+  concepts: [alb, nlb, target-group]
+  difficulty: medium
+  stem: >
+    A payment provider will only accept callbacks from IP addresses registered
+    with them in advance. Your HTTP service sits behind a load balancer. Which
+    load balancer do you use?
+  options:
+    - id: a
+      text: "A Network Load Balancer with an Elastic IP in each subnet"
+      correct: true
+      why: >
+        NLB supports a static address per Availability Zone, which can be an
+        Elastic IP you allocate. Register those once and they never change.
+    - id: b
+      text: "An Application Load Balancer, registering its DNS name"
+      correct: false
+      why: >
+        An ALB has no fixed addresses. Its DNS name resolves to addresses that
+        change, and the provider asked for IPs rather than a hostname.
+      constraint_flip: >
+        An ALB is the right choice the moment the requirement is about routing
+        on path, host or header rather than about a fixed source address.
+    - id: c
+      text: "An Application Load Balancer behind CloudFront, registering CloudFront's ranges"
+      correct: false
+      why: >
+        CloudFront's ranges are large, shared with every other AWS customer,
+        and change over time. Registering them grants access far too broadly.
+      constraint_flip: >
+        Fronting with CloudFront is right when the goal is edge caching or
+        global latency, and the allow-listing requirement is absent.
+    - id: d
+      text: "A Gateway Load Balancer with an Elastic IP"
+      correct: false
+      why: >
+        Gateway Load Balancer inserts third-party appliances transparently into
+        a traffic path. It is not an internet-facing entry point for an
+        application.
+      constraint_flip: >
+        Gateway Load Balancer is exactly right when a firewall or intrusion
+        detection appliance must inspect traffic without becoming a routed hop.
+  explanation: >
+    "Static IP" or "allow-list our address" selects NLB, even for HTTP traffic
+    that would otherwise want an ALB. It is the most common reason to choose
+    layer 4 for a layer 7 workload.
+  reference:
+    - label: "Network Load Balancers"
+      url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/network/introduction.html"
+  variants: 3
+
+- id: mon-lb-choice-02
+  type: mcq
+  module: monitoring-scaling
+  domain: secure
+  concepts: [gwlb, alb, nlb]
+  difficulty: medium
+  stem: >
+    A security team requires that all traffic to a set of VPCs passes through a
+    third-party intrusion detection appliance, transparently, without the
+    appliance appearing as a routed hop. Which service?
+  options:
+    - id: a
+      text: "Gateway Load Balancer"
+      correct: true
+      why: >
+        It uses GENEVE encapsulation to send traffic to appliances and back,
+        preserving the original packet. The appliance inspects without becoming
+        a visible hop.
+    - id: b
+      text: "Network Load Balancer with the appliances as targets"
+      correct: false
+      why: >
+        An NLB is a proxy for connections to a service. It does not
+        transparently insert an appliance into an existing traffic path.
+      constraint_flip: >
+        An NLB is right when the appliances themselves are the destination — a
+        fleet serving a protocol at very high throughput.
+    - id: c
+      text: "Application Load Balancer with a rule sending traffic to the appliances"
+      correct: false
+      why: >
+        An ALB understands HTTP and terminates connections. Transparent
+        inspection of arbitrary IP traffic is outside what it does.
+      constraint_flip: >
+        An ALB with WAF attached is the right answer when the inspection
+        requirement is specifically about HTTP request content.
+    - id: d
+      text: "AWS Network Firewall"
+      correct: false
+      why: >
+        A managed firewall rather than a way to insert a *third-party*
+        appliance, which is what the requirement specifies.
+      constraint_flip: >
+        Network Firewall is the better answer when the team is willing to use
+        an AWS-managed firewall rather than a specific vendor product.
+  explanation: >
+    Gateway Load Balancer exists for one job: putting third-party appliances in
+    the traffic path transparently. "Third-party firewall or IDS appliance" is
+    the phrase that selects it.
+  reference:
+    - label: "Gateway Load Balancers"
+      url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/gateway/introduction.html"
+  variants: 2
+
+- id: mon-health-check-cascade-03
+  type: scenario
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [health-check, target-group, auto-scaling]
+  difficulty: hard
+  stem: >
+    During a two-minute RDS failover, every instance in the target group is
+    marked unhealthy and the site returns 503 for twelve minutes. The
+    application itself never crashed. What is the root cause?
+  options:
+    - id: a
+      text: "The health check path queries the database, so a database blip empties the target group"
+      correct: true
+      why: >
+        The check tested a dependency rather than the instance. Every instance
+        failed simultaneously, and with ELB health checks the Auto Scaling group
+        then terminated and replaced a fleet that was working.
+    - id: b
+      text: "The Auto Scaling group's health check grace period is too short"
+      correct: false
+      why: >
+        A short grace period would explain a relaunch loop, and here it is a
+        consequence of the cascade rather than its cause.
+      constraint_flip: >
+        A short grace period is the right diagnosis when instances are
+        terminated during startup with no external trigger — a fleet that never
+        stabilises even when everything downstream is healthy.
+    - id: c
+      text: "The deregistration delay is set too high"
+      correct: false
+      why: >
+        Deregistration delay affects how long removal takes, not why every
+        target was removed.
+      constraint_flip: >
+        Deregistration delay is exactly what to look at when deployments appear
+        to hang for five minutes per instance — the default is 300 seconds.
+    - id: d
+      text: "The target group was configured with too few Availability Zones"
+      correct: false
+      why: >
+        Zone count does not explain simultaneous failure of every instance
+        across all zones.
+      constraint_flip: >
+        Zone count is the finding when the outage correlates with one zone
+        failing rather than with a dependency blip.
+  explanation: >
+    A health check should test what the instance can answer alone. Dependencies
+    get alarms, which page a human; health checks remove capacity, which is a
+    far more violent response.
+  reference:
+    - label: "Target group health checks"
+      url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html"
+  variants: 2
+
+- id: mon-health-check-type-04
+  type: mcq
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [health-check, auto-scaling]
+  difficulty: medium
+  stem: >
+    An application process crashes on several instances. The instances remain
+    running and the Auto Scaling group does not replace them. What is
+    misconfigured?
+  options:
+    - id: a
+      text: "The Auto Scaling group is using EC2 health checks rather than ELB health checks"
+      correct: true
+      why: >
+        EC2 health checks only verify that the instance is running and its
+        status checks pass. An instance whose application has crashed still
+        looks perfectly healthy to them.
+    - id: b
+      text: "The health check grace period has not elapsed"
+      correct: false
+      why: >
+        The grace period applies to newly launched instances. It does not
+        prevent replacement of instances that have been running for a long time.
+      constraint_flip: >
+        The grace period is exactly the problem when *new* instances are killed
+        before their application has finished starting.
+    - id: c
+      text: "The target group's unhealthy threshold is set too high"
+      correct: false
+      why: >
+        That would delay removal from the load balancer, not prevent the Auto
+        Scaling group from acting on it.
+      constraint_flip: >
+        A high unhealthy threshold is worth reviewing when broken instances
+        stay in service for minutes before being removed.
+    - id: d
+      text: "The instances are protected from scale-in"
+      correct: false
+      why: >
+        Scale-in protection prevents termination for capacity reasons. It does
+        not prevent replacement of unhealthy instances.
+      constraint_flip: >
+        Scale-in protection is the right explanation when a group refuses to
+        shrink despite low load — a different symptom entirely.
+  explanation: >
+    HealthCheckType ELB is what makes an Auto Scaling group notice that an
+    instance is up but not serving. It is one line, and its absence is a common
+    reason fleets quietly rot.
+  reference:
+    - label: "Auto Scaling health checks"
+      url: "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-health-checks.html"
+  variants: 2
+
+- id: mon-scaling-metric-05
+  type: scenario
+  module: monitoring-scaling
+  domain: performant
+  concepts: [scaling-policy, auto-scaling, cloudwatch-metric]
+  difficulty: medium
+  stem: >
+    A queue-consuming worker fleet never scales out. Its policy targets 70% CPU.
+    The workers sit at 15% CPU while the queue holds tens of thousands of
+    messages. What do you change?
+  options:
+    - id: a
+      text: "Scale on a computed metric of queue depth per in-service instance"
+      correct: true
+      why: >
+        These workers are blocked on IO, so CPU will never reflect the
+        constraint. Backlog per instance is what users actually feel and what
+        should drive capacity.
+    - id: b
+      text: "Lower the CPU target to 20% so the policy triggers"
+      correct: false
+      why: >
+        It scales on a number with no relationship to backlog, and it would
+        flap as CPU wanders around a threshold that means nothing.
+      constraint_flip: >
+        Lowering a CPU target is the right adjustment when the workload
+        genuinely is CPU-bound and the current target leaves no headroom for the
+        scaling delay.
+    - id: c
+      text: "Switch to scheduled scaling based on observed traffic patterns"
+      correct: false
+      why: >
+        Scheduled scaling helps only when the load is predictable. A queue
+        backlog usually is not.
+      constraint_flip: >
+        Scheduled scaling is right when the load genuinely is on a calendar — a
+        nightly batch, a market open, a broadcast.
+    - id: d
+      text: "Increase the maximum size of the Auto Scaling group"
+      correct: false
+      why: >
+        The group is not reaching its current maximum, so raising it changes
+        nothing.
+      constraint_flip: >
+        Raising the maximum is the fix when the group *is* pinned at its
+        ceiling while the metric still exceeds the target.
+  explanation: >
+    Pick a metric that reflects the constraint. CPU for CPU-bound work,
+    requests per target for a web tier, backlog per instance for asynchronous
+    workers.
+  reference:
+    - label: "Scaling based on SQS"
+      url: "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-using-sqs-queue.html"
+  variants: 2
+
+- id: mon-scaling-overshoot-06
+  type: mcq
+  module: monitoring-scaling
+  domain: performant
+  concepts: [auto-scaling, scaling-policy, ami]
+  difficulty: hard
+  stem: >
+    An Auto Scaling group repeatedly adds far more instances than needed during
+    a traffic rise, then removes most of them minutes later. Instances take
+    about six minutes to become useful. What damps this?
+  options:
+    - id: a
+      text: "Set an instance warm-up period, and shorten boot time by baking the AMI"
+      correct: true
+      why: >
+        Warm-up tells the policy to ignore instances that are not yet
+        contributing, so it stops adding capacity on top of capacity already on
+        the way. Baking the AMI attacks the delay itself.
+    - id: b
+      text: "Lower the target value so scaling begins earlier"
+      correct: false
+      why: >
+        Starting earlier does not stop the policy from over-adding during the
+        delay. It would add more instances, sooner.
+      constraint_flip: >
+        Lowering the target is the right adjustment when the fleet is
+        consistently late to scale and there is no overshoot — a different
+        failure of the same loop.
+    - id: c
+      text: "Switch from target tracking to step scaling"
+      correct: false
+      why: >
+        Step scaling gives explicit control over adjustment sizes and does
+        nothing about the delay, so the same overshoot occurs.
+      constraint_flip: >
+        Step scaling is right when the response genuinely should be
+        non-linear — add one instance at 60%, ten at 90%.
+    - id: d
+      text: "Increase the cooldown period only"
+      correct: false
+      why: >
+        A cooldown helps a little and does not stop the first, oversized
+        adjustment, which is where the overshoot originates.
+      constraint_flip: >
+        A cooldown alone is sufficient when the problem is rapid consecutive
+        adjustments rather than one adjustment that is too large.
+  explanation: >
+    Every scaling problem is a property of the delay in the loop. Shorten the
+    delay by baking the image; damp the loop with warm-up and cooldown.
+  reference:
+    - label: "Target tracking scaling"
+      url: "https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html"
+  variants: 2
+
+- id: mon-missing-metric-07
+  type: fill
+  module: monitoring-scaling
+  domain: performant
+  concepts: [cloudwatch-metric, observability]
+  difficulty: easy
+  stem: >
+    Which EC2 resource utilisation metric is NOT published to CloudWatch by
+    default, and requires the CloudWatch agent to collect?
+  unit: metric
+  constraint_flip: >
+    On Lambda, ECS Fargate and RDS the equivalent memory metric IS available
+    without an agent, because AWS operates the layer that can see it. The gap
+    exists on EC2 specifically because the hypervisor cannot look inside a
+    guest operating system you control.
+  answer:
+    accept: ["memory", "memory utilisation", "memory utilization", "ram"]
+    placeholder: "a resource"
+    nearMisses:
+      - value: "cpu"
+        why: >
+          CPU utilisation is published by default from the hypervisor — it is
+          the metric everyone has, and the one that misleads when memory is the
+          real constraint.
+      - value: "network"
+        why: >
+          Network in and out are default metrics, visible from outside the
+          instance like CPU.
+  explanation: >
+    Memory. EC2 metrics are collected from outside the instance, and memory
+    usage is only visible from inside it. This is why a fleet right-sized on
+    CPU alone has been sized on half the evidence.
+  reference:
+    - label: "CloudWatch agent"
+      url: "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Install-CloudWatch-Agent.html"
+  variants: 2
+
+- id: mon-alarm-symptom-08
+  type: tradeoff
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [cloudwatch-alarm, observability]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    A pager fires nightly with "CPU high on production". Each time, the fleet
+    scaled correctly and no user was affected. Reducing operational burden is
+    the priority.
+  options:
+    - id: a
+      text: "Replace it with alarms on 5xx rate and p99 latency"
+      correct: true
+      why: >
+        High CPU with correct scaling and no user impact is the system working.
+        Pages should measure symptoms a user would notice; CPU belongs on the
+        dashboard and in the scaling policy.
+    - id: b
+      text: "Raise the CPU threshold from 80% to 90%"
+      correct: false
+      why: >
+        The alarm still measures something nobody needs waking for. It
+        postpones the problem to the next busy night.
+      constraint_flip: >
+        Raising a threshold is the right fix when the alarm measures the right
+        thing and is simply set too tight — a latency alarm firing at a level
+        users do not perceive.
+    - id: c
+      text: "Route the alarm to a ticket queue instead of the pager"
+      correct: false
+      why: >
+        Honest triage, and it leaves the team with a queue of tickets that
+        record nothing having happened.
+      constraint_flip: >
+        A ticket queue is the right destination for genuine findings that are
+        not urgent — a certificate expiring in three weeks, a budget trending
+        upward.
+    - id: d
+      text: "Add a composite alarm requiring both high CPU and high latency"
+      correct: false
+      why: >
+        Closer, and it keeps a cause metric in a condition where the latency
+        alarm alone would already be sufficient and clearer.
+      constraint_flip: >
+        A composite alarm is exactly right for suppressing known-benign
+        conditions — alarm on errors only when a deployment is not in progress.
+  explanation: >
+    Alarm on symptoms, not causes. The test is two questions: would a user
+    notice, and is there something the person woken could do?
+  reference:
+    - label: "Using CloudWatch alarms"
+      url: "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html"
+  variants: 2
+
+- id: mon-missing-data-09
+  type: mcq
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [cloudwatch-alarm]
+  difficulty: hard
+  stem: >
+    An alarm on a load balancer's 5xx count pages the on-call engineer every
+    night at 03:00, when the service receives no traffic at all. What setting
+    fixes it?
+  options:
+    - id: a
+      text: "TreatMissingData set to notBreaching"
+      correct: true
+      why: >
+        With no requests there are no data points, and by default CloudWatch
+        treats missing data as breaching. Telling it that absence is fine stops
+        the alarm firing about silence.
+    - id: b
+      text: "Increase the evaluation periods so brief gaps are ignored"
+      correct: false
+      why: >
+        Overnight the gap lasts hours, so any number of evaluation periods will
+        eventually be filled with missing data.
+      constraint_flip: >
+        More evaluation periods is the right adjustment for a genuinely noisy
+        metric that spikes for a minute and recovers.
+    - id: c
+      text: "Change the statistic from Sum to Average"
+      correct: false
+      why: >
+        The statistic changes how data points are aggregated. With no data
+        points at all, there is nothing to aggregate either way.
+      constraint_flip: >
+        Choosing between Sum and Average matters a great deal for a rate-based
+        alarm, where Sum over a period and Average per data point say very
+        different things.
+    - id: d
+      text: "Add an OK action so the alarm resolves itself"
+      correct: false
+      why: >
+        An OK action notifies when the alarm clears. It does not stop it firing.
+      constraint_flip: >
+        An OK action is worth adding regardless — being told an incident has
+        cleared is as useful as being told it started.
+  explanation: >
+    TreatMissingData has four settings and the default is breaching. For any
+    metric that legitimately stops producing data points, notBreaching is
+    almost always what you meant.
+  reference:
+    - label: "Configuring how alarms treat missing data"
+      url: "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html"
+  variants: 2
+
+- id: mon-eventbridge-vs-poll-10
+  type: scenario
+  module: monitoring-scaling
+  domain: performant
+  concepts: [eventbridge, cloudwatch-alarm]
+  difficulty: medium
+  stem: >
+    A team wants to be notified within a minute of an RDS failover, and to have
+    a Lambda function flush a connection cache when it happens. What do they
+    build?
+  options:
+    - id: a
+      text: "An EventBridge rule matching the RDS failover event, with the topic and the function as targets"
+      correct: true
+      why: >
+        RDS emits the failover as an event. One rule matches it and both
+        targets react independently, so adding a third reaction later touches
+        nothing that exists.
+    - id: b
+      text: "A Lambda function on a one-minute schedule polling the RDS API"
+      correct: false
+      why: >
+        Polling pays continuously to usually learn nothing, and still averages
+        thirty seconds of delay. This is the pattern EventBridge replaces.
+      constraint_flip: >
+        Polling is the only option when the system in question emits no events
+        at all — a third-party API with no webhook.
+    - id: c
+      text: "A CloudWatch alarm on the RDS failover metric with an SNS action"
+      correct: false
+      why: >
+        There is no failover metric. A failover is an occurrence, not a
+        measurement, which is exactly what separates the two services.
+      constraint_flip: >
+        A CloudWatch alarm is right for anything measured over time — replica
+        lag, CPU, free storage space — where a threshold is meaningful.
+    - id: d
+      text: "An SNS topic that RDS publishes to, with both subscribers attached"
+      correct: false
+      why: >
+        RDS event subscriptions can publish to SNS, and SNS has no
+        content-based routing, so every subscriber receives every event type.
+      constraint_flip: >
+        SNS is the right choice for wide fan-out of a single message type where
+        every subscriber genuinely wants everything.
+  explanation: >
+    Measurements get alarms; occurrences get EventBridge rules. Confusing the
+    two produces polling loops that cost money to learn nothing.
+  reference:
+    - label: "Amazon EventBridge"
+      url: "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-what-is.html"
+  variants: 2
+
+- id: mon-metric-cardinality-11
+  type: scenario
+  module: monitoring-scaling
+  domain: cost
+  concepts: [cloudwatch-metric, cost-monitoring, observability]
+  difficulty: hard
+  stem: >
+    A team adds a custom CloudWatch metric with a dimension for customer_id, to
+    track per-customer error rates. They have 14,000 customers. What happens?
+  options:
+    - id: a
+      text: "It creates 14,000 separate metrics, each billed, and the cost is substantial"
+      correct: true
+      why: >
+        Every unique dimension combination is its own metric with its own
+        charge. High-cardinality data belongs in logs, where customer_id is a
+        queryable field costing nothing extra.
+    - id: b
+      text: "It works well — this is what dimensions are for"
+      correct: false
+      why: >
+        Dimensions are for slicing along low-cardinality axes: service,
+        endpoint, status class. Customer identity is not one.
+      constraint_flip: >
+        This reasoning holds when the dimension genuinely has few values — an
+        environment name, a Region, a status code class.
+    - id: c
+      text: "CloudWatch rejects the dimension as too high-cardinality"
+      correct: false
+      why: >
+        There is no such rejection. CloudWatch creates the series and bills for
+        them, which is why the mistake is expensive rather than obvious.
+      constraint_flip: >
+        There is a hard limit worth knowing — 30 dimensions per metric — which
+        does produce a rejection, for a different reason.
+    - id: d
+      text: "The metrics are automatically aggregated across the dimension"
+      correct: false
+      why: >
+        CloudWatch stores each combination separately. Aggregation happens at
+        query time and does not reduce what is stored or billed.
+      constraint_flip: >
+        Automatic aggregation across dimensions is what Container Insights and
+        similar managed collectors do for you, which is part of why they are
+        worth using.
+  explanation: >
+    Keep metrics low-cardinality and put high-cardinality data in structured
+    logs. Logs Insights answers the per-customer question on demand at a
+    fraction of the cost.
+  reference:
+    - label: "CloudWatch concepts"
+      url: "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html"
+  variants: 2
+
+- id: mon-log-retention-12
+  type: mcq
+  module: monitoring-scaling
+  domain: cost
+  concepts: [cloudwatch-logs, cost-monitoring]
+  difficulty: easy
+  stem: >
+    A CloudWatch Logs bill has grown steadily for two years without a
+    corresponding rise in traffic. What is the most likely cause?
+  options:
+    - id: a
+      text: "Log groups are using the default retention, which never expires"
+      correct: true
+      why: >
+        New log groups default to never expiring, so storage accumulates
+        indefinitely. Log groups created automatically by services are the ones
+        most often missed.
+    - id: b
+      text: "Logs Insights queries are being billed as storage"
+      correct: false
+      why: >
+        Query cost is billed separately by data scanned. It would not produce a
+        steady two-year climb.
+      constraint_flip: >
+        Query cost is the right suspect when the bill jumps in a month where a
+        team was investigating an incident and repeatedly scanning large
+        volumes.
+    - id: c
+      text: "Metric filters create a copy of every matching log line"
+      correct: false
+      why: >
+        A metric filter emits a metric data point. It does not duplicate the
+        log data.
+      constraint_flip: >
+        Metric filters do add cost through the custom metrics they create,
+        especially if the filter includes a high-cardinality dimension.
+    - id: d
+      text: "Log ingestion is billed twice when a subscription filter is attached"
+      correct: false
+      why: >
+        A subscription filter forwards data to a destination, which may have its
+        own cost, but ingestion is not billed twice.
+      constraint_flip: >
+        Subscription destinations genuinely do add cost — a Kinesis stream or a
+        Lambda processing every log line is a real line item worth checking.
+  explanation: >
+    Setting retention on every log group is a five-minute job that keeps
+    paying. It is nearly always missed on groups created automatically by
+    services rather than deliberately by a team.
+  reference:
+    - label: "Working with log groups"
+      url: "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Working-with-log-groups-and-streams.html"
+  variants: 2
+
+- id: mon-signal-choice-13
+  type: tradeoff
+  module: monitoring-scaling
+  domain: performant
+  concepts: [observability, cloudwatch-logs, cloudwatch-metric]
+  difficulty: medium
+  priority: latency
+  stem: >
+    A request passes through five microservices and users report it is
+    intermittently slow. Nobody can say which service is responsible. Reducing
+    latency is the priority.
+  options:
+    - id: a
+      text: "Distributed tracing with X-Ray, propagating a trace id through every hop"
+      correct: true
+      why: >
+        Tracing exists for exactly this question. It shows where the time went
+        across services, which no per-service metric can answer because each
+        service looks fine in isolation.
+    - id: b
+      text: "A CloudWatch dashboard with p99 latency for each of the five services"
+      correct: false
+      why: >
+        Useful and it cannot attribute a *particular* slow request. Five
+        services each showing acceptable p99 can still combine into a slow tail.
+      constraint_flip: >
+        Per-service latency dashboards are the right tool once tracing has
+        identified the culprit and you want to watch it over time.
+    - id: c
+      text: "Structured logging with a duration field in every service"
+      correct: false
+      why: >
+        A necessary foundation and it leaves you correlating timestamps across
+        five log groups by hand.
+      constraint_flip: >
+        Structured logs become sufficient when the trace id is included in
+        them — at which point you can join the hops yourself, which is most of
+        what tracing automates.
+    - id: d
+      text: "Enable VPC Flow Logs on the subnets the services run in"
+      correct: false
+      why: >
+        Flow logs record connections accepted and rejected. They say nothing
+        about application-level latency.
+      constraint_flip: >
+        Flow logs are exactly right when the question is whether traffic is
+        reaching a service at all — a suspected security group or NACL drop.
+  explanation: >
+    Metrics say something is wrong, logs say what happened to one request,
+    traces say where the time went across services. Reach for the one that
+    matches the question.
+  reference:
+    - label: "AWS X-Ray"
+      url: "https://docs.aws.amazon.com/xray/latest/devguide/aws-xray.html"
+  variants: 2
+
+- id: mon-flow-logs-14
+  type: mcq
+  module: monitoring-scaling
+  domain: secure
+  concepts: [flow-logs, cloudtrail, observability]
+  difficulty: medium
+  stem: >
+    An application cannot reach a database in another subnet. The route table
+    looks correct and the security groups appear to allow the traffic. Which
+    tool confirms whether packets are being dropped, and where?
+  options:
+    - id: a
+      text: "VPC Flow Logs, which record accepted and rejected traffic per interface"
+      correct: true
+      why: >
+        Flow logs show each flow with an ACCEPT or REJECT action, so a
+        rejection identifies the layer dropping the traffic instead of leaving
+        you to guess between security groups and network ACLs.
+    - id: b
+      text: "CloudTrail, which records the API calls involved"
+      correct: false
+      why: >
+        CloudTrail records control-plane API calls — who created a security
+        group. It records no data-plane packets at all.
+      constraint_flip: >
+        CloudTrail is exactly right for the adjacent question of *who changed
+        the rule* that started dropping the traffic, and when.
+    - id: c
+      text: "CloudWatch metrics for the network interfaces involved"
+      correct: false
+      why: >
+        Network metrics show volume, not whether a specific flow was permitted
+        or rejected.
+      constraint_flip: >
+        Interface metrics are the right tool when the question is whether an
+        instance is hitting its network throughput or packet-per-second
+        allowance.
+    - id: d
+      text: "X-Ray traces from the application"
+      correct: false
+      why: >
+        X-Ray shows application-level calls. A connection dropped at the network
+        layer appears simply as a timeout with no further detail.
+      constraint_flip: >
+        X-Ray is right when the connection succeeds and the question is which
+        hop is slow rather than whether packets arrive.
+  explanation: >
+    Flow Logs are the data plane, CloudTrail is the control plane. "Is traffic
+    being dropped?" is Flow Logs; "who changed the rule?" is CloudTrail.
+  reference:
+    - label: "VPC Flow Logs"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html"
+  variants: 2
+
+- id: mon-scaling-policy-order-15
+  type: ordering
+  module: monitoring-scaling
+  domain: performant
+  concepts: [auto-scaling, scaling-policy, health-check]
+  difficulty: medium
+  stem: >
+    Arrange the stages a new instance passes through, from the scaling decision
+    to receiving production traffic.
+  constraint_flip: >
+    A warm pool inverts most of this: instances are pre-booted and stopped, so
+    a scale-out event skips boot and application start entirely and goes almost
+    straight to the health check. That is what makes warm pools worth their
+    cost for workloads with long initialisation.
+  steps:
+    - id: policy
+      text: "The scaling policy raises desired capacity"
+      why: >
+        The metric crossed its target. Nothing has been launched yet, and the
+        metric will keep rising throughout everything below.
+    - id: launch
+      text: "An instance launches from the launch template"
+      why: >
+        The template supplies the AMI, the instance role and the metadata
+        options. What is baked into the AMI decides how long the next step
+        takes.
+    - id: boot
+      text: "The instance boots and the application starts"
+      why: >
+        The slow part. Anything fetched from the internet here is a dependency
+        on an external service at exactly the moment traffic is spiking.
+    - id: grace
+      text: "The health check grace period elapses"
+      why: >
+        The Auto Scaling group ignores health checks until this passes. Too
+        short and it terminates instances that were about to become healthy.
+    - id: healthy
+      text: "The target passes its health check and enters service"
+      why: >
+        Only now does the load balancer begin sending requests, and only now
+        does the metric that triggered all this begin to fall.
+  explanation: >
+    The gap between the first step and the last is why the loop overshoots.
+    Shorten it by baking the AMI; damp it with an instance warm-up period.
+  reference:
+    - label: "Auto Scaling lifecycle"
+      url: "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-lifecycle.html"
+  variants: 0
+
+- id: mon-observability-basics-16
+  type: multi
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [observability, cloudwatch-logs, cloudwatch-metric]
+  difficulty: medium
+  stem: >
+    Select the TWO instrumentation additions that most improve the ability to
+    investigate an incident nobody anticipated.
+  options:
+    - id: a
+      text: "A correlation id propagated through every log line and downstream call"
+      correct: true
+      why: >
+        It is what turns five separate log groups into one investigation. Without
+        it, correlating a request across services means matching timestamps by
+        hand.
+    - id: b
+      text: "Deployment markers rendered as events on the dashboard"
+      correct: true
+      why: >
+        A large share of incidents begin with a deploy. A dashboard that does
+        not show them makes everyone guess at "what changed?".
+    - id: c
+      text: "An alarm on CPU utilisation for every instance"
+      correct: false
+      why: >
+        Per-instance CPU alarms generate noise and rarely explain anything a
+        fleet-level view does not.
+      constraint_flip: >
+        Per-instance alarms are justified for a small number of unique,
+        non-replaceable hosts — a licence server or a stateful singleton.
+    - id: d
+      text: "Increasing metric resolution to one second across all metrics"
+      correct: false
+      why: >
+        High-resolution metrics cost considerably more and rarely change the
+        conclusion of an investigation.
+      constraint_flip: >
+        One-second resolution genuinely matters for short, sharp events — a
+        40-second spike that timed out every request is invisible at one-minute
+        resolution.
+    - id: e
+      text: "Retaining all logs indefinitely so nothing is ever lost"
+      correct: false
+      why: >
+        Indefinite retention is the default and a steadily growing bill.
+        Investigations almost never need logs older than a few weeks.
+      constraint_flip: >
+        Long retention is required when a compliance regime specifies it — and
+        then the right home is S3 with a lifecycle policy, not CloudWatch Logs.
+  explanation: >
+    Observability is the ability to answer a question you did not anticipate.
+    A correlation id and deployment markers are the two cheapest additions that
+    make that possible.
+  reference:
+    - label: "CloudWatch Logs Insights"
+      url: "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AnalyzingLogData.html"
+  variants: 2
+
+- id: mon-deregistration-17
+  type: mcq
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [target-group, health-check, alb]
+  difficulty: medium
+  stem: >
+    A rolling deployment appears to hang for five minutes per instance, though
+    the new instances become healthy in under a minute. What is responsible?
+  options:
+    - id: a
+      text: "The target group's deregistration delay, which defaults to 300 seconds"
+      correct: true
+      why: >
+        The load balancer keeps a draining target in service for the
+        deregistration delay so in-flight requests can finish. Five minutes is
+        the default and is far longer than most applications need.
+    - id: b
+      text: "The health check grace period on the Auto Scaling group"
+      correct: false
+      why: >
+        The grace period delays health checking of *new* instances, and the
+        scenario says they become healthy in under a minute.
+      constraint_flip: >
+        The grace period is the culprit when new instances are terminated
+        during startup rather than when old ones linger.
+    - id: c
+      text: "The healthy threshold count on the target group"
+      correct: false
+      why: >
+        That governs how many consecutive successes are needed before a target
+        enters service — again, already satisfied within a minute here.
+      constraint_flip: >
+        A high healthy threshold is worth reviewing when new instances take an
+        unexpectedly long time to start receiving traffic.
+    - id: d
+      text: "Connection draining is disabled, so requests are being retried"
+      correct: false
+      why: >
+        Disabled draining would make deployments faster and more abrupt, not
+        slower.
+      constraint_flip: >
+        Disabled draining is the right diagnosis when users see errors during
+        deployments — in-flight requests being cut off mid-response.
+  explanation: >
+    Set deregistration delay to a little more than the longest normal request.
+    For most web applications 30 seconds is right, and the 300-second default
+    is why deployments feel broken.
+  reference:
+    - label: "Target group attributes"
+      url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html"
+  variants: 2
+
+- id: mon-alb-min-subnets-18
+  type: fill
+  module: monitoring-scaling
+  domain: resilient
+  concepts: [alb, target-group]
+  difficulty: easy
+  stem: >
+    An Application Load Balancer cannot be created without subnets in a minimum
+    number of Availability Zones. What is that number?
+  unit: Availability Zones
+  constraint_flip: >
+    A Network Load Balancer can be created with a single subnet, because it is
+    often deployed for a zonal, static-IP use case where the caller chooses the
+    endpoint. If the question were about NLB, the enforced minimum would be one.
+  answer:
+    accept: ["2", "two"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "3"
+        why: >
+          Three zones is a common recommendation and not the enforced minimum.
+          The ALB refuses to create with fewer than two.
+        constraint_flip: >
+          Three becomes the right number when the architecture includes a
+          quorum-based system, where two members cannot form a majority after
+          losing one.
+      - value: "1"
+        why: >
+          One would defeat the purpose. A single-zone load balancer advertises
+          availability it cannot deliver, which is why the service refuses.
+  explanation: >
+    Two. It is enforced rather than recommended, precisely because a
+    single-zone load balancer would promise something it cannot honour.
+  reference:
+    - label: "Application Load Balancers"
+      url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html"
+  variants: 2

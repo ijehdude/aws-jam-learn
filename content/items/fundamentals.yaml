@@ -1,0 +1,1003 @@
+# Module 1 — Architecting Fundamentals Review.
+# Every incorrect option carries a constraint_flip (PRD §4 beat 3).
+# Options are shuffled when served, so no prose here names a position.
+
+# ─────────────────────── geography & scope ───────────────────────────
+
+- id: fund-az-definition-01
+  type: mcq
+  module: fundamentals
+  domain: resilient
+  concepts: [availability-zone, region]
+  difficulty: easy
+  stem: >
+    What does "highly available" most reliably require of an AWS design?
+  options:
+    - id: a
+      text: "Resources deployed across at least two Availability Zones"
+      correct: true
+      why: >
+        The Availability Zone is the unit of fault isolation. Two zones is the
+        minimum arrangement in which the loss of one leaves something running.
+    - id: b
+      text: "Resources deployed across at least two Regions"
+      correct: false
+      why: >
+        Two Regions defends against a Region-wide failure, which is far rarer,
+        and roughly doubles the cost and the operational surface.
+      constraint_flip: >
+        Multi-Region becomes the right answer when the stated requirement is
+        surviving a Region-level outage — a contractual RTO in minutes, or a
+        regulator who requires geographic separation.
+    - id: c
+      text: "Instances of at least two different sizes, so capacity is always available"
+      correct: false
+      why: >
+        Instance diversity helps with capacity availability during a shortage.
+        It does nothing about a zone losing power.
+      constraint_flip: >
+        Mixing instance types is exactly the right move for a Spot fleet, where
+        the risk you are managing is capacity reclamation in one pool rather
+        than a data centre failure.
+    - id: d
+      text: "Automated backups taken at least twice a day"
+      correct: false
+      why: >
+        Backups are a recovery mechanism, not an availability one. Restoring
+        from a backup means you were already down.
+      constraint_flip: >
+        Backup frequency is the deciding factor when the requirement is stated
+        as an RPO — how much data you can afford to lose — rather than as
+        uptime.
+  explanation: >
+    Availability is about surviving a failure without a recovery step.
+    Durability and recoverability are different promises with different
+    mechanisms. Two zones is the floor for the first.
+  reference:
+    - label: "Regions and Availability Zones"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-regions-availability-zones.html"
+  variants: 3
+
+- id: fund-service-scope-02
+  type: multi
+  module: fundamentals
+  domain: resilient
+  concepts: [service-scope, availability-zone]
+  difficulty: medium
+  stem: >
+    An Availability Zone fails. Select the TWO resources that stop working as
+    a direct result.
+  options:
+    - id: a
+      text: "An EC2 instance running in that zone"
+      correct: true
+      why: >
+        An instance is zonal. It exists in exactly one zone, and it goes with it.
+    - id: b
+      text: "A NAT gateway placed in a subnet in that zone"
+      correct: true
+      why: >
+        A NAT gateway lives in one subnet, which lives in one zone. Private
+        subnets routing to it lose outbound access even in healthy zones.
+    - id: c
+      text: "An S3 bucket in that Region"
+      correct: false
+      why: >
+        S3 is Regional and already replicates across zones. A zone failure is
+        invisible to it.
+      constraint_flip: >
+        S3 becomes the thing that fails when the whole Region is unavailable —
+        which is what Cross-Region Replication exists to address.
+    - id: d
+      text: "An IAM role used by the application"
+      correct: false
+      why: >
+        IAM is global. It is unaffected by a zone or even a Region failing.
+      constraint_flip: >
+        IAM's global nature is what bites in a different scenario: changes
+        propagate eventually, so a role created seconds ago can fail an
+        AssumeRole call briefly.
+    - id: e
+      text: "A Route 53 hosted zone"
+      correct: false
+      why: >
+        Route 53 is a global service with its own redundancy, entirely
+        independent of your zones.
+      constraint_flip: >
+        Route 53 is central when the design question is failing *over* between
+        zones or Regions — health checks and failover routing policies are how
+        you use it for that.
+  explanation: >
+    Scan any design for the zonal resources — instances, EBS volumes, subnets,
+    NAT gateways, single-AZ databases. Those are the only ones that need a
+    sibling somewhere else. Everything Regional or global already has one.
+  reference:
+    - label: "Regions and Availability Zones"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-regions-availability-zones.html"
+  variants: 2
+
+- id: fund-region-choice-03
+  type: tradeoff
+  module: fundamentals
+  domain: cost
+  concepts: [region, service-scope]
+  difficulty: medium
+  priority: cost
+  stem: >
+    A German healthcare customer requires that patient data never leaves
+    Germany. Your team notices the same workload would run 14% cheaper in a
+    Region outside the EU. Finance has asked you to cut infrastructure cost.
+    Which Region do you choose?
+  options:
+    - id: a
+      text: "The Frankfurt Region, and find the saving elsewhere"
+      correct: true
+      why: >
+        Data residency is a hard constraint. A cheaper Region you are not
+        permitted to use is not an option that exists, so the cost work has to
+        happen inside the Region the law allows.
+    - id: b
+      text: "The cheaper Region, with data encrypted at rest using a key held in Germany"
+      correct: false
+      why: >
+        Encryption controls who can read data. It does not change where the
+        data physically resides, which is what the requirement is about.
+      constraint_flip: >
+        Key residency is exactly the right control when the requirement is
+        about *sovereignty of access* rather than physical location — "no
+        foreign entity can compel decryption" is answered by where the key
+        lives.
+    - id: c
+      text: "The cheaper Region, replicating a copy back to Frankfurt for compliance"
+      correct: false
+      why: >
+        This puts patient data in the cheaper Region, which is the thing that
+        is forbidden. A second copy in Germany does not undo the first.
+      constraint_flip: >
+        Replicating into a jurisdiction is the correct pattern when the
+        requirement is availability of a copy locally rather than a
+        prohibition on the data being elsewhere.
+    - id: d
+      text: "Split the workload — compute in the cheaper Region, storage in Frankfurt"
+      correct: false
+      why: >
+        Compute processes the data, so patient data would still be leaving
+        Germany in flight and in memory. It also adds cross-Region latency to
+        every query.
+      constraint_flip: >
+        Splitting compute from storage across Regions is a real pattern for
+        analytics over *non-sensitive* aggregates — where what crosses the
+        boundary is derived and anonymised rather than the records themselves.
+  explanation: >
+    Region selection follows a fixed order: latency, data residency and
+    service availability are hard constraints; price is a preference among
+    whatever survives them. Reversing that order produces cheap designs that
+    cannot be operated legally.
+  reference:
+    - label: "Global infrastructure Regions"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/aws-overview/global-infrastructure.html"
+  variants: 2
+
+- id: fund-az-id-04
+  type: mcq
+  module: fundamentals
+  domain: resilient
+  concepts: [availability-zone]
+  difficulty: hard
+  stem: >
+    Two teams in two AWS accounts both deploy into eu-west-1a and assume they
+    are in the same physical location for a latency test. Their results do not
+    match. What explains it?
+  options:
+    - id: a
+      text: "AZ names are mapped independently per account, so the same name is often a different zone"
+      correct: true
+      why: >
+        AWS randomises the name-to-zone mapping per account so that everyone
+        does not concentrate in whichever letter comes first. The stable
+        identifier is the AZ ID, such as euw1-az2.
+    - id: b
+      text: "Availability Zones are re-balanced periodically, so the mapping changes over time"
+      correct: false
+      why: >
+        The mapping is fixed for the life of an account. It differs between
+        accounts, not over time within one.
+      constraint_flip: >
+        Things really do move underneath you in a different case: an instance
+        stopped and started may land on different hardware in the same zone,
+        which is why instance store data does not survive a stop.
+    - id: c
+      text: "One account is using a Local Zone with a similar name"
+      correct: false
+      why: >
+        Local Zones carry distinctly different names, such as
+        eu-west-1-ams-1a. They would not be confused with eu-west-1a.
+      constraint_flip: >
+        Local Zone naming matters when you are deliberately deploying close to
+        a metro area and need to confirm you landed in the extension rather
+        than the parent Region.
+    - id: d
+      text: "Cross-account traffic is routed through the public internet by default"
+      correct: false
+      why: >
+        Cross-account traffic within a Region uses the AWS network when
+        connected by peering, Transit Gateway or PrivateLink.
+      constraint_flip: >
+        Public routing genuinely is the default when two accounts communicate
+        over service public endpoints with no private connectivity — which is
+        a good reason to reach for VPC endpoints.
+  explanation: >
+    Use the AZ ID whenever placement has to be compared or coordinated across
+    accounts — for cross-account latency, for Resource Access Manager shared
+    subnets, and for confirming that "the same zone" really is.
+  reference:
+    - label: "Availability Zone IDs"
+      url: "https://docs.aws.amazon.com/ram/latest/userguide/working-with-az-ids.html"
+  variants: 2
+
+# ─────────────────── shared responsibility & security ────────────────
+
+- id: fund-shared-resp-05
+  type: scenario
+  module: fundamentals
+  domain: secure
+  concepts: [shared-responsibility, pillar-security]
+  difficulty: easy
+  stem: >
+    An S3 bucket containing customer records is discovered to be readable by
+    anyone on the internet. Under the shared responsibility model, whose
+    failure is this?
+  options:
+    - id: a
+      text: "The customer's — access control is the customer's responsibility in every service"
+      correct: true
+      why: >
+        Who can read your data is on your side of the line in every AWS
+        service, without exception. S3 defaults to private; making it public
+        takes a deliberate configuration.
+    - id: b
+      text: "AWS's — S3 should not permit a bucket to be made public"
+      correct: false
+      why: >
+        Public buckets are a legitimate and widely used feature for static
+        sites and public datasets. The service cannot know which yours is.
+      constraint_flip: >
+        AWS does take responsibility for making the dangerous case harder:
+        Block Public Access is on by default for new buckets, and it is the
+        control you would cite if someone asked what stops this by default.
+    - id: c
+      text: "Shared — AWS provides the controls and the customer configures them"
+      correct: false
+      why: >
+        This is true of every control in AWS and so distinguishes nothing. The
+        model assigns the *outcome*, and this outcome is customer-side.
+      constraint_flip: >
+        "Shared" is the honest answer for the layers where both parties really
+        do act — patching a managed database, where AWS supplies the patch and
+        you choose the maintenance window.
+    - id: d
+      text: "The customer's — but only if Block Public Access was explicitly disabled"
+      correct: false
+      why: >
+        The responsibility does not depend on which control was misused. A
+        permissive bucket policy or an object ACL produces the same outcome.
+      constraint_flip: >
+        Which control was disabled matters enormously for the *remediation* —
+        it decides whether you fix a bucket policy, an ACL, or an account-level
+        setting. It just does not change whose failure it was.
+  explanation: >
+    Three things are always yours: your data, who can access it, and how it is
+    encrypted. Moving up the managed-service stack transfers patching and
+    availability work — never those three.
+  reference:
+    - label: "Shared responsibility model"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/aws-overview/security-and-compliance.html"
+  variants: 3
+
+- id: fund-managed-patching-06
+  type: mcq
+  module: fundamentals
+  domain: secure
+  concepts: [shared-responsibility, infrastructure-model]
+  difficulty: medium
+  stem: >
+    Which responsibility moves from the customer to AWS when a workload is
+    migrated from a self-managed database on EC2 to Amazon RDS?
+  options:
+    - id: a
+      text: "Patching the guest operating system and the database engine"
+      correct: true
+      why: >
+        RDS removes host access entirely, so both the OS and the engine become
+        AWS's work. You retain the choice of maintenance window.
+    - id: b
+      text: "Deciding who is allowed to read the data"
+      correct: false
+      why: >
+        Authorisation stays with the customer in every service. RDS changes
+        nothing about it.
+      constraint_flip: >
+        Authorisation *mechanism* does change: on EC2 you managed database
+        users yourself, whereas RDS can additionally authenticate through IAM,
+        which is a genuine improvement even though the responsibility stays.
+    - id: c
+      text: "Choosing whether the data is encrypted at rest"
+      correct: false
+      why: >
+        Encryption remains a customer decision. RDS makes it a checkbox rather
+        than a project, but you still have to tick it.
+      constraint_flip: >
+        On some services the default has moved: S3 encrypts new objects with
+        SSE-S3 automatically, so there the customer decision is which *kind*
+        of key, not whether to encrypt at all.
+    - id: d
+      text: "Sizing the instance for the workload"
+      correct: false
+      why: >
+        Capacity choice remains yours on RDS. You still pick an instance class.
+      constraint_flip: >
+        Sizing genuinely does move to AWS with Aurora Serverless, where
+        capacity scales automatically — which is the option to reach for when
+        the load is unpredictable and nobody wants to guess.
+  explanation: >
+    Each step up the managed-service stack transfers operational work — never
+    data, access or encryption decisions. Ask "could I get a shell on it?": if
+    not, patching is not yours.
+  reference:
+    - label: "Amazon RDS shared responsibility"
+      url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Welcome.html"
+  variants: 2
+
+- id: fund-responsibility-order-07
+  type: ordering
+  module: fundamentals
+  domain: secure
+  concepts: [shared-responsibility, well-architected]
+  difficulty: medium
+  stem: >
+    Arrange the layers of the shared responsibility stack from the one the
+    customer always owns down to the one AWS always owns.
+  constraint_flip: >
+    The order is fixed, but the *position of the line* is not. On EC2 the line
+    sits below the guest operating system, so patching it is yours. On Lambda
+    the line sits above the runtime, so the same layer belongs to AWS. If the
+    question named a specific service, the answer would be about where the
+    line falls, not about the order of the layers.
+  steps:
+    - id: data
+      text: "Customer data"
+      why: >
+        Always the customer's, in every service. Nothing you can migrate to
+        moves this.
+    - id: access
+      text: "Identity and access management"
+      why: >
+        Always the customer's. Who may read the data is never AWS's decision.
+    - id: os
+      text: "Guest operating system and network configuration"
+      why: >
+        The customer's on EC2; absent entirely on Lambda and S3. This is the
+        layer where the line actually moves.
+    - id: platform
+      text: "Managed service platform and its patching"
+      why: >
+        AWS's on RDS, Lambda and S3; the customer's on EC2, where you are the
+        platform.
+    - id: hypervisor
+      text: "Hypervisor and host operating system"
+      why: >
+        Always AWS's. There is no configuration you can reach at this layer.
+    - id: physical
+      text: "Physical data centres, hardware and power"
+      why: >
+        Always AWS's, and the layer that appears in compliance reports rather
+        than in your designs.
+  explanation: >
+    The stack is stable; what moves is where the boundary sits within it. The
+    top two rows are yours in every service, the bottom two are AWS's in every
+    service, and the middle two are what a managed service actually buys you.
+  reference:
+    - label: "Shared responsibility model"
+      url: "https://docs.aws.amazon.com/whitepapers/latest/aws-overview/security-and-compliance.html"
+  variants: 0
+
+# ─────────────────────── Well-Architected ────────────────────────────
+
+- id: fund-pillar-count-08
+  type: fill
+  module: fundamentals
+  domain: performant
+  concepts: [well-architected]
+  difficulty: easy
+  stem: >
+    How many pillars does the AWS Well-Architected Framework currently have?
+  unit: pillars
+  constraint_flip: >
+    Before 2021 the answer was five — sustainability was added last. Material
+    written before then is not wrong so much as out of date, which is worth
+    remembering whenever a study resource and a current exam disagree.
+  answer:
+    accept: ["6", "six"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "5"
+        why: >
+          Five was correct until 2021, when sustainability was added as the
+          sixth pillar.
+        constraint_flip: >
+          Five is still the right count if you are reading a pre-2021
+          whitepaper or working with a framework version pinned for an audit.
+      - value: "4"
+        why: >
+          Four is the number of SAA-C03 exam *domains*, not Well-Architected
+          pillars. They are related but not the same list.
+  explanation: >
+    Six: operational excellence, security, reliability, performance
+    efficiency, cost optimisation and sustainability. Do not confuse them with
+    the four SAA-C03 exam domains, which are a different taxonomy over the
+    same material.
+  reference:
+    - label: "AWS Well-Architected Framework"
+      url: "https://docs.aws.amazon.com/wellarchitected/latest/framework/welcome.html"
+  variants: 2
+
+- id: fund-pillar-tradeoff-09
+  type: tradeoff
+  module: fundamentals
+  domain: resilient
+  concepts: [well-architected, pillar-reliability, pillar-cost]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    A five-person team with no dedicated operations staff runs an internal
+    tool with a four-hour recovery objective. They propose an active-active
+    multi-Region deployment. Keeping ongoing operational effort low is the
+    stated priority. What do you recommend?
+  options:
+    - id: a
+      text: "Single Region across three Availability Zones, with tested restores"
+      correct: true
+      why: >
+        A four-hour RTO is comfortably met by multi-AZ plus a restore
+        procedure. Multi-Region would buy protection against a failure mode the
+        requirement does not mention, at a permanent operational cost this team
+        cannot absorb.
+    - id: b
+      text: "Active-active multi-Region as proposed, because reliability is a pillar"
+      correct: false
+      why: >
+        It treats a pillar as a goal rather than a lens. Multi-Region also
+        costs operational excellence and cost — two other pillars — to buy
+        reliability nobody asked for.
+      constraint_flip: >
+        Active-active is right when the requirement genuinely is Region
+        survival with an RTO measured in minutes, and the team is large enough
+        to run two of everything without the second one rotting.
+    - id: c
+      text: "Active-passive multi-Region with a warm standby"
+      correct: false
+      why: >
+        Cheaper than active-active and still two environments to patch, deploy
+        to and monitor — for an internal tool with a four-hour objective.
+      constraint_flip: >
+        Warm standby is the right shape when the RTO is tight enough that a
+        restore will not make it, but the budget cannot carry a second full
+        production environment.
+    - id: d
+      text: "Single Availability Zone with hourly snapshots, since the RTO is generous"
+      correct: false
+      why: >
+        A four-hour RTO does not make a zone failure acceptable — it means you
+        have four hours to recover, and restoring an entire environment by hand
+        rarely fits in that.
+      constraint_flip: >
+        Single-AZ with snapshots is defensible for a development environment,
+        where an outage costs nobody anything and the RTO is "whenever someone
+        gets to it".
+  explanation: >
+    Pillars trade against each other; the framework exists to make you name
+    the trade. Here, reliability beyond multi-AZ would be bought with
+    operational excellence and cost, and the stated requirement does not
+    justify the purchase.
+  reference:
+    - label: "Reliability pillar"
+      url: "https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/welcome.html"
+  variants: 2
+
+- id: fund-pillar-match-10
+  type: mcq
+  module: fundamentals
+  domain: cost
+  concepts: [well-architected, pillar-cost, pillar-sustainability]
+  difficulty: easy
+  stem: >
+    A team shuts down non-production environments overnight and at weekends.
+    Which two pillars does this most directly serve?
+  options:
+    - id: a
+      text: "Cost optimisation and sustainability"
+      correct: true
+      why: >
+        Idle capacity wastes money and energy in the same proportion, so a
+        single change serves both pillars. They point the same way far more
+        often than they conflict.
+    - id: b
+      text: "Reliability and operational excellence"
+      correct: false
+      why: >
+        Shutting environments down does not improve failure recovery, and it
+        adds a scheduled process to operate.
+      constraint_flip: >
+        Regularly rebuilding non-production from scratch *does* serve
+        reliability and operational excellence — because it proves the
+        environment can be recreated from a template rather than remembered.
+    - id: c
+      text: "Security and reliability"
+      correct: false
+      why: >
+        There is a marginal security benefit in reducing running surface, but
+        it is not the point of the change and reliability is untouched.
+      constraint_flip: >
+        Reducing running surface is squarely a security argument when what you
+        are shutting down is a bastion host or a standing administrative
+        endpoint.
+    - id: d
+      text: "Performance efficiency and cost optimisation"
+      correct: false
+      why: >
+        Performance efficiency is about using the right resource for a
+        workload. Turning off an unused environment does not make anything
+        faster or better matched.
+      constraint_flip: >
+        Right-sizing *running* instances to observed utilisation serves both of
+        these — it is the same instinct applied to what stays on rather than
+        what turns off.
+  explanation: >
+    Cost and sustainability are usually the same piece of work seen by two
+    audiences. That is useful: it lets one change be justified twice.
+  reference:
+    - label: "Sustainability pillar"
+      url: "https://docs.aws.amazon.com/wellarchitected/latest/sustainability-pillar/sustainability-pillar.html"
+  variants: 2
+
+# ────────────────────── the API surface & IaC ────────────────────────
+
+- id: fund-iac-drift-11
+  type: scenario
+  module: fundamentals
+  domain: secure
+  concepts: [iac, api-surface, pillar-operational-excellence]
+  difficulty: medium
+  stem: >
+    During an outage an engineer fixes a security group rule in the console.
+    The outage ends. The infrastructure is managed by CloudFormation. What is
+    the remaining risk?
+  options:
+    - id: a
+      text: "The stack has drifted, so the next deployment may silently revert the fix"
+      correct: true
+      why: >
+        CloudFormation deploys the template's desired state. A hand-made change
+        it does not know about is drift, and the next update can overwrite it —
+        reopening the outage at a moment nobody is watching for it.
+    - id: b
+      text: "The change is invisible, because console actions are not audited"
+      correct: false
+      why: >
+        The console makes ordinary API calls, so CloudTrail records the caller,
+        the time and the parameters exactly as it would for the CLI.
+      constraint_flip: >
+        Auditability genuinely is the gap when a change is made by a shared
+        credential or a break-glass account — there CloudTrail tells you what
+        happened but not who did it, which is why per-person federated access
+        exists.
+    - id: c
+      text: "The security group is now unmanaged and must be imported before it can be changed"
+      correct: false
+      why: >
+        The security group is still part of the stack. It is the rule inside it
+        that differs from the template.
+      constraint_flip: >
+        Import is exactly the right procedure when a resource was created
+        outside the stack entirely and you now want CloudFormation to own it.
+    - id: d
+      text: "Console changes bypass IAM, so the engineer may have exceeded their permissions"
+      correct: false
+      why: >
+        The console is subject to the same IAM evaluation as any other caller.
+        If the change succeeded, it was authorised.
+      constraint_flip: >
+        Permission escalation is a real concern in the adjacent case: a role
+        that can edit the CloudFormation stack can effectively do anything the
+        stack's service role can do, which is a genuine privilege boundary
+        worth reviewing.
+  explanation: >
+    Fixing production by hand during an incident is correct. The work is not
+    finished until the change is reflected in the template — otherwise the
+    repair has a hidden expiry date.
+  reference:
+    - label: "Detecting stack drift"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html"
+  variants: 2
+
+- id: fund-api-choice-12
+  type: tradeoff
+  module: fundamentals
+  domain: performant
+  concepts: [api-surface, iac]
+  difficulty: easy
+  priority: operational-effort
+  stem: >
+    A new environment must be created for each of twelve customer tenants, and
+    a thirteenth is expected next month. The environments must be identical.
+    Which approach do you use?
+  options:
+    - id: a
+      text: "A CloudFormation template deployed once per tenant with different parameters"
+      correct: true
+      why: >
+        Identical-by-construction is the whole point of a template. The
+        thirteenth tenant is a parameter change rather than a repeat of the
+        work, and drift between tenants becomes detectable.
+    - id: b
+      text: "Build the first in the console, then copy it carefully for each tenant"
+      correct: false
+      why: >
+        Twelve manual builds is twelve opportunities to differ, and the console
+        creates resources it does not surface, so the copies will not match.
+      constraint_flip: >
+        Building the first one in the console is genuinely the fastest way to
+        *learn* what the environment needs — the mistake is stopping there
+        rather than encoding what you learned.
+    - id: c
+      text: "A shell script wrapping the AWS CLI, run once per tenant"
+      correct: false
+      why: >
+        Repeatable, and it has no concept of desired state: re-running it after
+        a partial failure does not converge, and nothing detects drift.
+      constraint_flip: >
+        A CLI script is the right tool for an operational task rather than a
+        provisioning one — rotating a credential across twelve accounts, or
+        collecting a report.
+    - id: d
+      text: "An SDK program run from a build server for each tenant"
+      correct: false
+      why: >
+        More flexible than a template and now you own the idempotency, the
+        rollback and the state tracking that CloudFormation provides.
+      constraint_flip: >
+        An SDK program earns its place when provisioning must respond to
+        runtime data — creating a tenant on sign-up, where the inputs are not
+        known until the moment it runs.
+  explanation: >
+    Console, CLI, SDK and infrastructure as code all reach the same API. The
+    choice is about what happens the second time, and here there are thirteen
+    second times.
+  reference:
+    - label: "What is CloudFormation?"
+      url: "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/Welcome.html"
+  variants: 2
+
+- id: fund-credential-chain-13
+  type: mcq
+  module: fundamentals
+  domain: secure
+  concepts: [api-surface, shared-responsibility]
+  difficulty: medium
+  stem: >
+    An application running on an EC2 instance needs to read from an S3 bucket.
+    What should it use for credentials?
+  options:
+    - id: a
+      text: "An IAM role attached to the instance, resolved automatically by the SDK"
+      correct: true
+      why: >
+        The instance profile supplies temporary credentials that rotate on
+        their own, are never written to disk, and cannot be committed to a
+        repository.
+    - id: b
+      text: "An access key pair stored in an environment variable"
+      correct: false
+      why: >
+        Long-lived credentials on a host are the thing roles exist to remove.
+        They do not rotate, and they leak through logs, images and process
+        listings.
+      constraint_flip: >
+        Environment-variable credentials are the reasonable choice on a
+        developer laptop or in a CI runner outside AWS, where there is no
+        instance role to inherit — and even there, short-lived federated
+        credentials are better.
+    - id: c
+      text: "An access key pair in a file on an encrypted EBS volume"
+      correct: false
+      why: >
+        Encryption at rest protects the disk if the volume is stolen. It does
+        nothing about a process on the instance reading the file, which is the
+        actual exposure.
+      constraint_flip: >
+        Encrypted storage of a credential is the right answer when the secret
+        genuinely cannot be replaced by a role — a third-party API key — and
+        then it belongs in Secrets Manager rather than on a volume.
+    - id: d
+      text: "Credentials fetched from a metadata endpoint over plain HTTP by custom code"
+      correct: false
+      why: >
+        This describes reimplementing what every SDK already does, and doing it
+        by hand tends to skip IMDSv2 session tokens and the refresh logic.
+      constraint_flip: >
+        Talking to the metadata service directly is legitimate when there is no
+        SDK — a shell script that needs a token — and it should still use
+        IMDSv2.
+  explanation: >
+    The SDK credential chain ends at the instance or container role for a
+    reason. If code running inside AWS is holding a long-lived key, that is
+    almost always a design left over from somewhere else.
+  reference:
+    - label: "IAM roles for Amazon EC2"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-roles-for-amazon-ec2.html"
+  variants: 2
+
+# ──────────────────────────── quotas ─────────────────────────────────
+
+- id: fund-quota-diagnosis-14
+  type: scenario
+  module: fundamentals
+  domain: resilient
+  concepts: [service-quota, availability-zone]
+  difficulty: hard
+  stem: >
+    An Auto Scaling group configured for 3-40 instances stops growing at 20.
+    The Auto Scaling activity history shows repeated launch failures with
+    "VcpuLimitExceeded". What is the fix?
+  options:
+    - id: a
+      text: "Request a service quota increase for that instance family in that Region"
+      correct: true
+      why: >
+        The error names the cause exactly. vCPU quotas are per family, per
+        Region, per account, and they are the most common cause of a fleet that
+        stops at a round number.
+    - id: b
+      text: "Add more subnets, because the existing ones have run out of addresses"
+      correct: false
+      why: >
+        Address exhaustion produces InsufficientFreeAddressesInSubnet, not a
+        vCPU error. Adding subnets would not change this outcome.
+      constraint_flip: >
+        Subnet capacity is precisely the right diagnosis when the error *is*
+        InsufficientFreeAddressesInSubnet — which is the other common cause of
+        this same symptom, and why reading the actual error matters.
+    - id: c
+      text: "Switch the Auto Scaling group to a larger instance type"
+      correct: false
+      why: >
+        A larger instance consumes more vCPUs, so the same quota is reached at
+        an even lower instance count.
+      constraint_flip: >
+        Moving to a different instance *family* can genuinely help, because
+        quotas are per family — an alternative family may have headroom while
+        the increase request is in flight.
+    - id: d
+      text: "Enable capacity rebalancing so instances are spread across zones"
+      correct: false
+      why: >
+        Rebalancing distributes instances between zones. The quota is Regional,
+        so redistribution does not create headroom.
+      constraint_flip: >
+        Capacity rebalancing is the right lever when the failure is
+        InsufficientInstanceCapacity in one zone — there, moving to another
+        zone genuinely finds capacity.
+  explanation: >
+    A fleet that stops growing at a suspiciously round number has almost always
+    hit a quota or run out of addresses. The Auto Scaling activity history
+    names which, and reading it takes ten seconds.
+  reference:
+    - label: "Amazon EC2 service quotas"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-resource-limits.html"
+  variants: 2
+
+- id: fund-hard-quota-15
+  type: mcq
+  module: fundamentals
+  domain: resilient
+  concepts: [service-quota]
+  difficulty: medium
+  stem: >
+    Which of these cannot be resolved by a Service Quotas increase request?
+  options:
+    - id: a
+      text: "A VPC that needs a larger primary CIDR block than it was created with"
+      correct: true
+      why: >
+        The primary CIDR is fixed at creation. There is no quota governing it
+        and no request that changes it — the VPC has to be recreated, or
+        extended with secondary blocks.
+    - id: b
+      text: "An account that has reached its limit of 5 VPCs in a Region"
+      correct: false
+      why: >
+        VPCs per Region is a soft quota with a routine increase path.
+      constraint_flip: >
+        This becomes a design problem rather than a request when the count is
+        in the hundreds — at that point an account-per-workload structure under
+        Organizations is the real answer.
+    - id: c
+      text: "A Lambda function throttled by the 1000 concurrent execution default"
+      correct: false
+      why: >
+        Concurrency is a soft quota and routinely raised well beyond the
+        default.
+      constraint_flip: >
+        Reserved concurrency is the right tool instead when the problem is one
+        function starving the others rather than the account-wide ceiling.
+    - id: d
+      text: "An Auto Scaling group blocked by the vCPU quota for its instance family"
+      correct: false
+      why: >
+        vCPU quotas are soft and adjustable per family and Region.
+      constraint_flip: >
+        No increase will help if the Region genuinely has no capacity in that
+        family right now — a different failure with a different error, solved
+        by instance-type flexibility rather than by a request.
+  explanation: >
+    Soft quotas are a paperwork problem; hard limits are a design problem. Know
+    which you are looking at before promising a date. The VPC primary CIDR is
+    the hard limit most likely to catch a team by surprise.
+  reference:
+    - label: "Amazon VPC quotas"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html"
+  variants: 2
+
+- id: fund-review-pass-16
+  type: scenario
+  module: fundamentals
+  domain: resilient
+  concepts: [availability-zone, service-scope, well-architected]
+  difficulty: medium
+  stem: >
+    A design shows CloudFront in front of an Application Load Balancer, an
+    Auto Scaling group across two Availability Zones, an RDS Multi-AZ
+    database, and a single NAT gateway in the first zone serving both private
+    subnets. What is the most significant finding?
+  options:
+    - id: a
+      text: "The single NAT gateway removes outbound access from both zones when its own zone fails"
+      correct: true
+      why: >
+        Every tier was deliberately doubled and the shared gateway underneath
+        them was not. A failure in the first zone takes outbound access away
+        from instances in the healthy zone too, because their route table still
+        points at a gateway that no longer exists.
+    - id: b
+      text: "CloudFront in front of an Application Load Balancer adds no value for dynamic content"
+      correct: false
+      why: >
+        CloudFront still terminates TLS at the edge and carries the rest of the
+        journey on the AWS backbone, which helps dynamic traffic measurably.
+      constraint_flip: >
+        Removing the CDN is worth considering when every client is inside one
+        Region and the content is entirely uncacheable — there the extra hop
+        buys little and costs something.
+    - id: c
+      text: "RDS Multi-AZ does not scale reads, so the database will become a bottleneck"
+      correct: false
+      why: >
+        True and not a finding — nobody claimed Multi-AZ was for reads, and if
+        the write and read load fits one instance no replica is needed.
+      constraint_flip: >
+        This becomes the leading finding the moment the scenario mentions read
+        latency, reporting queries, or a read-heavy traffic profile.
+    - id: d
+      text: "Two Availability Zones is insufficient; three is the minimum for high availability"
+      correct: false
+      why: >
+        Two zones is the standard minimum for high availability. Three matters
+        for quorum-based systems, not as a general rule.
+      constraint_flip: >
+        Three zones genuinely is the requirement for anything running a quorum
+        — etcd, ZooKeeper, a Kafka controller quorum — where two members cannot
+        establish a majority after a failure.
+  explanation: >
+    The characteristic architectural mistake is not a wrong component. It is
+    correct components arranged so a single failure takes several at once. Scan
+    for the shared zonal resource underneath a carefully doubled design.
+  reference:
+    - label: "NAT gateways"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+  variants: 2
+
+- id: fund-edge-purpose-17
+  type: mcq
+  module: fundamentals
+  domain: performant
+  concepts: [edge-location, local-zone, region]
+  difficulty: medium
+  stem: >
+    A workload serves users worldwide from eu-west-1. Users in Australia
+    report slow page loads, though the application itself responds quickly.
+    Which layer of AWS geography addresses this first?
+  options:
+    - id: a
+      text: "Edge locations, by terminating connections near users and using the AWS backbone"
+      correct: true
+      why: >
+        The application is fast; the distance is the problem. Terminating TLS
+        at an edge location cuts the number of slow round trips, and the rest
+        of the journey runs on AWS's network rather than the public internet.
+    - id: b
+      text: "A Local Zone in Australia"
+      correct: false
+      why: >
+        Local Zones extend a parent Region towards one metro area for compute
+        placement. They do not exist to accelerate global content delivery.
+      constraint_flip: >
+        A Local Zone becomes the right answer when the requirement is
+        single-digit-millisecond latency for *compute* in a specific city —
+        real-time media processing or industrial control.
+    - id: c
+      text: "A second full deployment in an Australian Region"
+      correct: false
+      why: >
+        It would work, and it is a large step: a second environment to deploy,
+        monitor and keep consistent, plus a data replication problem.
+      constraint_flip: >
+        A second Region is right when Australian users need low-latency
+        *writes*, or when data residency requires their data to stay there —
+        neither of which an edge cache can provide.
+    - id: d
+      text: "Increasing the instance size in eu-west-1"
+      correct: false
+      why: >
+        The application already responds quickly. More CPU does not shorten the
+        distance a packet travels.
+      constraint_flip: >
+        Instance size is exactly the right lever when the symptom is slow
+        server-side response times under load rather than slow page loads at a
+        distance.
+  explanation: >
+    Match the layer to the problem: edge for distance, Local Zone for
+    metro-latency compute, Region for residency and for local writes. Reaching
+    for a second Region when a CDN would do is the most common over-correction.
+  reference:
+    - label: "Amazon CloudFront"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Introduction.html"
+  variants: 2
+
+- id: fund-min-az-fill-18
+  type: fill
+  module: fundamentals
+  domain: resilient
+  concepts: [availability-zone]
+  difficulty: easy
+  stem: >
+    An Application Load Balancer requires subnets in a minimum number of
+    Availability Zones before it can be created. What is that number?
+  unit: Availability Zones
+  constraint_flip: >
+    Two is the ALB's own requirement. If the workload runs a quorum-based
+    system — etcd, ZooKeeper, a Kafka controller quorum — the answer for the
+    architecture as a whole becomes three, because two members cannot form a
+    majority after losing one.
+  answer:
+    accept: ["2", "two"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "3"
+        why: >
+          Three is a common recommendation and is not the enforced minimum. The
+          ALB refuses to create with fewer than two.
+        constraint_flip: >
+          Three is genuinely required when a quorum is involved, and is a
+          sensible default when you want to survive a zone failure without
+          losing half your capacity.
+      - value: "1"
+        why: >
+          One would defeat the purpose — a load balancer in a single zone fails
+          with that zone.
+  explanation: >
+    Two. The requirement is baked into the service precisely because a
+    single-zone load balancer would present availability it cannot deliver.
+  reference:
+    - label: "Application Load Balancer subnets"
+      url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html"
+  variants: 2

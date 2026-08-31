@@ -1,0 +1,94 @@
+---
+slug: well-architected
+title: The Well-Architected Framework
+summary: Six pillars, phrased as the questions they make answerable, and how to use them to name a trade-off instead of arguing about one.
+estimatedMinutes: 13
+concepts: [well-architected, pillar-operational-excellence, pillar-security, pillar-reliability, pillar-performance, pillar-cost, pillar-sustainability]
+---
+
+The Well-Architected Framework is often taught as six words to memorise. That is a waste of it. It is more useful as six questions that turn a vague objection — *this feels wrong* — into something a team can actually settle.
+
+<Diagram id="well-architected-pillars" />
+
+## The pillars are questions
+
+**Operational excellence** — can we run this, and improve the way we run it? Small reversible changes, runbooks, and a habit of learning from failure rather than assigning blame for it.
+
+**Security** — who can do what, and can we prove it afterwards? Least privilege, traceability, encryption as a default rather than a project.
+
+**Reliability** — what happens when part of it breaks? Multiple zones, automatic recovery, and restores that have actually been tested rather than assumed.
+
+**Performance efficiency** — are we using the right resource for this? Right-sizing, measuring, and re-evaluating when the service catalogue changes under you.
+
+**Cost optimisation** — are we paying for outcomes, or for habits? Attributing spend to the thing that caused it, and matching supply to demand.
+
+**Sustainability** — what does this workload cost the planet? Fewer resources for the same result, which is usually the same change as cost optimisation wearing a different hat.
+
+<Callout type="exam">
+The sixth pillar, sustainability, was added in 2021. Questions that list five pillars are usually pre-dating it or testing whether you noticed.
+</Callout>
+
+## The point is the trade, not the checklist
+
+Pillars pull against each other. That is the feature.
+
+<Compare
+  columns={['Multi-Region active-active', 'Single Region, multi-AZ']}
+  rows={[
+    { label: 'Reliability', values: ['Survives a Region failure', 'Survives a zone failure, not a Region one'] },
+    { label: 'Cost', values: ['Roughly double the infrastructure', 'One copy'] },
+    { label: 'Operational excellence', values: ['Two of everything to deploy, monitor and debug', 'One'] },
+    { label: 'Performance', values: ['Users served from the nearest Region', 'One round trip for distant users'] },
+    { label: 'Security', values: ['Twice the surface, twice the drift', 'One boundary to reason about'] },
+  ]}
+  chooseWhen={[
+    'A Region-level outage is genuinely unacceptable — regulated payments, life safety, a contractual RTO in minutes.',
+    'Nearly everything else. Most teams that build multi-Region cannot operate it, and the complexity causes more outages than it prevents.',
+  ]}
+/>
+
+The framework does not tell you which column to pick. It tells you that picking the left one costs operational excellence and cost, and that if nobody can name what those cost you, the decision has not been made — it has been drifted into.
+
+<Callout type="cost">
+Cost optimisation and sustainability point the same way far more often than they conflict. An idle instance wastes money and energy in the same proportion. When you need to justify efficiency work to two different audiences, it is usually one piece of work.
+</Callout>
+
+## Using it in a review
+
+The framework ships as a list of questions per pillar. In practice, three of them do most of the work:
+
+1. **What is the blast radius of the most likely failure?** (reliability, security)
+2. **What would have to be true for this to cost half as much?** (cost, performance)
+3. **Who gets paged, and do they have what they need at 3 a.m.?** (operational excellence)
+
+<Snippet
+  lang="text"
+  filename="review-note.txt"
+  code={`Design: single-Region, 3 AZ, RDS Multi-AZ, ASG 3-12
+
+Reliability     zone failure covered; Region failure NOT covered (accepted, RTO 4h)
+Security        SGs chained by reference; secrets in Parameter Store; no public subnets in app tier
+Cost            Savings Plan covers baseline of 3; burst on On-Demand — revisit if baseline rises
+Performance     gp3 volumes right-sized in March; ALB p99 92ms
+Operational     runbook for failover tested 2026-02; alarms page on 5xx rate and ASG health
+Sustainability  scaled to zero in non-prod overnight
+
+TRADE ACCEPTED: no Region redundancy, in exchange for one environment to operate.`}
+/>
+
+That note is a Well-Architected review. It is short, it names the trade, and someone can disagree with it on the record.
+
+<Decision
+  question="A team proposes running production on Spot Instances to cut compute cost by 70%. Which pillar names the objection most precisely?"
+  options={[
+    { id: 'a', text: 'Cost optimisation — the saving is not real once you account for interruptions' },
+    { id: 'b', text: 'Reliability — capacity can be reclaimed at two minutes’ notice' },
+    { id: 'c', text: 'Performance efficiency — Spot Instances are slower' },
+  ]}
+  answer="b"
+  reveal="Spot Instances are the same hardware, so there is no performance difference — (c) is a misconception. The saving in (a) is entirely real, which is exactly why the proposal is tempting. The objection is reliability: capacity is reclaimed with two minutes' warning, so the design needs to tolerate losing instances abruptly. Note that this does not make Spot wrong — a stateless, checkpointed, interruption-tolerant fleet is a great fit. It makes the reliability requirement explicit, which is the whole job of the framework."
+/>
+
+## The decision this enables
+
+You can take any design and say which pillar it is spending and which it is buying. That sentence — "this buys reliability with cost and operational effort" — is most of what senior review actually is.

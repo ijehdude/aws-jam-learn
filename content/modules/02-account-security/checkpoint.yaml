@@ -1,0 +1,16 @@
+module: account-security
+title: "Account Security — checkpoint"
+passScore: 70
+items:
+  - sec-explicit-deny-01
+  - sec-eval-order-02
+  - sec-eval-hotspot-03
+  - sec-cross-account-and-04
+  - sec-arn-bucket-vs-object-05
+  - sec-third-party-role-06
+  - sec-ci-oidc-07
+  - sec-scp-never-grants-10
+  - sec-region-scp-11
+  - sec-boundary-delegation-12
+  - sec-passrole-13
+  - sec-mfa-condition-17

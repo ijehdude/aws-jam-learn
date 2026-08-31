@@ -1,0 +1,112 @@
+---
+slug: dynamodb-capacity-and-indexes
+title: Capacity modes and indexes
+summary: Provisioned against on-demand, GSIs against LSIs, and the throttling that comes from an index rather than the table.
+estimatedMinutes: 12
+concepts: [capacity-mode, gsi, lsi, dynamodb, partition-key]
+---
+
+Two configuration decisions sit on top of the key design. Both have a default that is usually right and a case where it is expensively wrong.
+
+## Capacity modes
+
+<Compare
+  columns={['Provisioned', 'On-demand']}
+  rows={[
+    { label: 'You specify', values: ['Read and write units per second', 'Nothing'] },
+    { label: 'Cost per request', values: ['Lower — roughly 6-7× cheaper at steady load', 'Higher'] },
+    { label: 'Cost when idle', values: ['You pay for what you provisioned', 'Nothing'] },
+    { label: 'Handles a sudden 10× spike', values: ['Throttles unless auto scaling has warmed up', 'Absorbs it'] },
+    { label: 'Needs forecasting', values: ['Yes', 'No'] },
+    { label: 'Reserved capacity discount', values: ['Available', 'Not available'] },
+  ]}
+  chooseWhen={[
+    'Traffic is predictable and steady enough to forecast — most production workloads, once they have run for a month.',
+    'Traffic is unpredictable, spiky, brand new, or the table is mostly idle.',
+  ]}
+/>
+
+The pragmatic sequence: **start on-demand, measure for a month, then switch to provisioned with auto scaling if the shape is stable.** You can switch modes once every 24 hours.
+
+<Callout type="gotcha">
+Provisioned auto scaling reacts to CloudWatch metrics, so it takes minutes to respond. It handles growth over hours; it does not handle a spike that arrives in seconds. A flash sale on a provisioned table throttles while auto scaling is still thinking.
+</Callout>
+
+## Global and local secondary indexes
+
+An index lets you query by something other than the table's partition key. The two kinds differ more than the names suggest.
+
+<Compare
+  columns={['Global secondary index (GSI)', 'Local secondary index (LSI)']}
+  rows={[
+    { label: 'Partition key', values: ['Any attribute — different from the table', 'Must be the table’s partition key'] },
+    { label: 'Sort key', values: ['Any attribute', 'A different attribute'] },
+    { label: 'Created', values: ['Any time, and removable', 'Only at table creation, forever'] },
+    { label: 'Capacity', values: ['Its own, separate from the table', 'Shares the table’s'] },
+    { label: 'Consistency', values: ['Eventually consistent only', 'Strongly consistent reads available'] },
+    { label: 'Size limit', values: ['None', '10 GB per partition key value'] },
+  ]}
+  chooseWhen={[
+    'Almost always. A different partition key, added later, removable if wrong.',
+    'You need strongly consistent reads on a different sort order within the same partition — and you know this at table creation.',
+  ]}
+/>
+
+<Callout type="exam">
+"Query by a different attribute" is a GSI. The LSI's defining constraints are that it must be created with the table and shares the table's partition key — if a scenario adds an index to an existing table, it cannot be an LSI.
+</Callout>
+
+## The GSI throttling trap
+
+A GSI has its own capacity. If it is under-provisioned, **writes to the base table are throttled** — because DynamoDB cannot complete a write it cannot propagate to the index.
+
+This produces a genuinely confusing symptom: the table shows plenty of spare capacity and writes fail anyway.
+
+<Snippet
+  lang="bash"
+  filename="find-the-throttle.sh"
+  code={`# Throttling on the table, or on one of its indexes?
+aws cloudwatch get-metric-statistics --namespace AWS/DynamoDB \\
+  --metric-name ThrottledRequests \\
+  --dimensions Name=TableName,Value=orders \\
+  --start-time "$(date -u -v-3H +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+  --period 300 --statistics Sum
+
+# The same query with a GlobalSecondaryIndexName dimension isolates the index.
+# If the index throttles and the table does not, the index is the cause —
+# and the fix is index capacity, not table capacity.
+
+# Projecting fewer attributes into the index reduces its write cost directly.`}
+/>
+
+## Projection is a cost decision
+
+When you create an index you choose what it carries: `KEYS_ONLY`, `INCLUDE` with a named list, or `ALL`.
+
+Every projected attribute is written twice — once to the table, once to the index — and billed both times. `ALL` is convenient and doubles the write cost of the table. `KEYS_ONLY` is cheapest and means a second read to fetch the rest.
+
+The middle option, `INCLUDE` with exactly the attributes the query needs, is usually right and is the one people skip.
+
+<Callout type="cost">
+DynamoDB cost is dominated by write units on tables with several indexes. Three GSIs projecting `ALL` means every write is billed four times. Auditing projections is often the largest single saving available on a DynamoDB bill.
+</Callout>
+
+## TTL is free deletion
+
+DynamoDB can delete items automatically once a timestamp attribute passes, at no capacity cost. For sessions, carts, temporary tokens and anything with a natural expiry, that is both cheaper and simpler than a scheduled cleanup job — which would otherwise scan and delete, consuming capacity for both.
+
+<Decision
+  question="A table with one GSI shows write throttling. The table's consumed write capacity is 40% of provisioned. What do you check?"
+  options={[
+    { id: 'a', text: 'The GSI’s own provisioned write capacity' },
+    { id: 'b', text: 'Whether the table needs to move to on-demand mode' },
+    { id: 'c', text: 'The partition key cardinality of the base table' },
+  ]}
+  answer="a"
+  reveal="(c) is a good instinct and the evidence points elsewhere — a hot partition on the base table would normally show up alongside uneven consumed capacity, and the scenario says the table itself is comfortable. (b) would mask the problem at a higher price without diagnosing it. (a) is the specific trap: a GSI has separate capacity, and when it is exhausted DynamoDB throttles writes to the *base table*, because it cannot complete a write it cannot propagate. Raise the index capacity, or reduce its projection so each write costs less."
+/>
+
+## The decision this enables
+
+You can size a DynamoDB table properly: choose a capacity mode from the traffic shape, add indexes for the queries the key does not serve, and project only what those queries need.

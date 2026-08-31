@@ -1,0 +1,95 @@
+---
+slug: rds-availability
+title: Multi-AZ and read replicas
+summary: Two mechanisms constantly confused for each other — one buys availability, the other buys throughput, and most production databases need both.
+estimatedMinutes: 13
+concepts: [rds, multi-az, read-replica]
+---
+
+This is the most commonly confused pair in AWS, and the confusion is expensive: teams enable Multi-AZ expecting performance, or add a replica expecting failover.
+
+<Diagram id="rds-multiaz-vs-replica" />
+
+## What each one actually is
+
+**Multi-AZ** keeps a synchronous standby in another Availability Zone. It serves no traffic. You cannot query it. It exists so that when the primary fails, AWS promotes the standby automatically — typically in 60 to 120 seconds — and the endpoint name stays the same.
+
+**A read replica** is an asynchronous copy with its own endpoint that serves read queries. It does not fail over automatically. It can lag behind the primary.
+
+<Compare
+  columns={['Multi-AZ standby', 'Read replica']}
+  rows={[
+    { label: 'Buys you', values: ['Availability', 'Read throughput'] },
+    { label: 'Replication', values: ['Synchronous', 'Asynchronous'] },
+    { label: 'Serves traffic', values: ['No', 'Yes, reads'] },
+    { label: 'Endpoint', values: ['Same as the primary', 'Its own'] },
+    { label: 'On primary failure', values: ['Automatic promotion', 'Nothing happens — promotion is manual'] },
+    { label: 'Can be cross-Region', values: ['Multi-AZ is within one Region', 'Yes — and this is a DR mechanism'] },
+    { label: 'Effect on write performance', values: ['Slight — writes wait for the standby', 'None'] },
+  ]}
+  chooseWhen={[
+    'Downtime is the problem. "We lost an hour when the database failed."',
+    'Read load is the problem. "Reports are slow and they are slowing down checkout."',
+  ]}
+/>
+
+<Callout type="gotcha">
+Multi-AZ failover does not preserve connections. The endpoint resolves to the new instance, but every existing connection drops. An application without reconnect logic and a sensible connection pool will still have an outage — a shorter one.
+</Callout>
+
+## Replica lag is a correctness problem, not just a performance one
+
+Asynchronous replication means a read replica may not yet have a write that has already been acknowledged. Send a user's own profile update to the primary and their next page load to a replica, and they will see stale data and assume the save failed.
+
+The usual patterns:
+
+- **Read-your-own-writes goes to the primary.** Route a user's reads to the writer for a short window after they write.
+- **Send only tolerant traffic to replicas.** Reporting, search, analytics, anything where a few seconds of staleness is invisible.
+- **Monitor `ReplicaLag`** and alarm on it. A replica that falls minutes behind is serving data nobody should trust.
+
+<Callout type="cost">
+A read replica costs roughly as much as the primary. Before adding one, check whether a cache would do: if the same rows are being read repeatedly, ElastiCache removes those queries entirely and costs less than a second database instance.
+</Callout>
+
+## Backups, snapshots and point-in-time recovery
+
+RDS takes automated backups within a window you choose and retains them up to 35 days. Combined with transaction logs, that gives **point-in-time recovery** — restore to any second inside the retention window.
+
+Two things worth knowing before an incident rather than during one:
+
+- A restore creates a **new instance** with a new endpoint. It is not an in-place rollback, and the application has to be pointed at it.
+- Automated backups are deleted when the instance is deleted, unless you take a **final snapshot**. Manual snapshots persist until you remove them.
+
+<Snippet
+  lang="bash"
+  filename="rds-recovery.sh"
+  code={`# Point-in-time restore creates a NEW instance — plan for the endpoint change.
+aws rds restore-db-instance-to-point-in-time \\
+  --source-db-instance-identifier prod-checkout \\
+  --target-db-instance-identifier prod-checkout-restored \\
+  --restore-time 2026-03-14T09:15:00Z \\
+  --multi-az
+
+# How far behind is the replica right now?
+aws cloudwatch get-metric-statistics --namespace AWS/RDS \\
+  --metric-name ReplicaLag \\
+  --dimensions Name=DBInstanceIdentifier,Value=prod-checkout-replica \\
+  --start-time "$(date -u -v-1H +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+  --period 60 --statistics Maximum`}
+/>
+
+<Decision
+  question="A database is at 90% CPU every evening. Investigation shows 85% of queries are reads from a reporting dashboard. What do you add?"
+  options={[
+    { id: 'a', text: 'Multi-AZ, so the load is shared between two zones' },
+    { id: 'b', text: 'A read replica, and point the dashboard at it' },
+    { id: 'c', text: 'A larger instance class' },
+  ]}
+  answer="b"
+  reveal="(a) is the confusion this lesson exists to remove — a Multi-AZ standby serves no traffic, so it would add cost and change the CPU graph not at all. (c) works and buys time proportional to what you spend, without addressing the fact that reporting and checkout are competing for one instance. (b) moves the 85% off the writer entirely, and reporting is exactly the traffic that tolerates replica lag. Worth noting: you probably want Multi-AZ too, for the entirely separate reason that a database failure currently means an outage."
+/>
+
+## The decision this enables
+
+When someone proposes a change to a database, you can ask which of the two problems it addresses — availability or throughput — and notice immediately when the answer is neither.

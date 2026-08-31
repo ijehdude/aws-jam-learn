@@ -1,0 +1,110 @@
+---
+slug: observability-in-practice
+title: Observability in practice
+summary: What to instrument before an incident, how to keep the cost sane, and the difference between monitoring and being able to answer a new question.
+estimatedMinutes: 12
+concepts: [observability, cloudwatch-logs, cloudwatch-metric, cost-monitoring, flow-logs]
+---
+
+Monitoring answers questions you thought of in advance. Observability is being able to answer one you did not. The difference shows up at 3 a.m.
+
+## The three signals
+
+<Compare
+  columns={['Metrics', 'Logs', 'Traces']}
+  rows={[
+    { label: 'Answer', values: ['Is something wrong, and how wrong?', 'What exactly happened in this request?', 'Where did the time go across services?'] },
+    { label: 'Cost shape', values: ['Cheap, bounded by cardinality', 'Grows with volume', 'Usually sampled'] },
+    { label: 'Cardinality', values: ['Low — a dimension per customer will bankrupt you', 'High — anything you like', 'High'] },
+    { label: 'AWS service', values: ['CloudWatch Metrics', 'CloudWatch Logs', 'X-Ray'] },
+    { label: 'Good for', values: ['Alarms, dashboards, scaling', 'Debugging a specific failure', 'Finding the slow hop in a chain'] },
+  ]}
+  chooseWhen={[
+    'You need to know something is wrong quickly and cheaply.',
+    'You need to know exactly what happened to one request.',
+    'A request crosses several services and nobody can say which one is slow.',
+  ]}
+/>
+
+<Callout type="cost">
+Custom metric cardinality is the trap. A metric with a dimension per customer id creates one metric per customer, each billed. Ten thousand customers is ten thousand metrics. High-cardinality data belongs in logs, where you can query it, not in metrics, where you pay per series.
+</Callout>
+
+## Structured logs are the cheapest upgrade available
+
+A log line that is JSON can be queried. A log line that is prose can only be searched.
+
+<Snippet
+  lang="json"
+  filename="structured.json"
+  code={`// Instead of:
+// "2026-03-14 08:14:22 ERROR checkout failed for user 8f21a4 after 4.2s"
+
+{
+  "timestamp": "2026-03-14T08:14:22.114Z",
+  "level": "ERROR",
+  "service": "checkout",
+  "trace_id": "1-65f2a1b3-4c5d6e7f8a9b0c1d",
+  "customer_id": "8f21a4",
+  "duration_ms": 4211,
+  "error": "PaymentTimeout",
+  "downstream": "payments-api"
+}
+
+// Now every field is queryable in Logs Insights, and the trace_id
+// joins this line to the X-Ray trace for the same request.`}
+/>
+
+The `trace_id` is what turns three separate tools into one investigation.
+
+## The four things to instrument before you need them
+
+1. **Request rate, error rate, duration** — per service, at p50, p95 and p99. Averages hide everything.
+2. **Saturation of the actual constraint** — connection pool depth, queue backlog, memory, whatever runs out first.
+3. **A correlation id** through every log line and every downstream call.
+4. **Deployment markers** as events on the dashboard, so "what changed?" is answerable in one glance.
+
+The fourth is the cheapest and the most frequently missing. A large share of incidents begin with a deploy, and a dashboard that does not show deploys makes everyone guess.
+
+<Callout type="gotcha">
+p99 latency is not "the slow requests". It is the experience of one request in a hundred — and for a page making twenty backend calls, most page loads contain at least one of them. Tail latency is felt far more widely than the percentile suggests.
+</Callout>
+
+## Keeping the bill honest
+
+Observability costs scale with traffic, and there are four levers:
+
+<Compare
+  columns={['Lever', 'What it saves', 'What it costs you']}
+  rows={[
+    { label: 'Log retention per group', values: ['Storage, indefinitely', 'Nothing, if set thoughtfully'] },
+    { label: 'Sampling traces', values: ['Most of the X-Ray bill', 'Rare events may go unsampled'] },
+    { label: 'Fewer, richer log lines', values: ['Ingestion, which dominates', 'Some ability to reconstruct a sequence'] },
+    { label: 'Metric filters over log queries', values: ['Repeated query cost', 'You must know the pattern in advance'] },
+  ]}
+  chooseWhen={[
+    'Always. Default retention is "never expire", and it is almost never what anyone wanted.',
+    'Traffic is high enough that full tracing is expensive — sample, but always keep errors.',
+    'Ingestion is the largest line. One structured line per request beats twelve prose ones.',
+    'A pattern you alarm on repeatedly — convert it once rather than querying it forever.',
+  ]}
+/>
+
+## Cost is an operational signal
+
+Cost anomaly detection deserves the same treatment as an error rate: a threshold, a notification, and someone who looks. A runaway resource shows up on the bill days before anyone notices it any other way — and a NAT gateway processing traffic it should not, or a log group with no retention, are both far cheaper to catch in week one than in month six.
+
+<Decision
+  question="A team adds a custom CloudWatch metric with a dimension for customer_id to track per-customer error rates. They have 14,000 customers. What happens?"
+  options={[
+    { id: 'a', text: 'It works well — this is what dimensions are for' },
+    { id: 'b', text: 'It creates 14,000 metrics, each billed, and the cost is substantial' },
+    { id: 'c', text: 'CloudWatch rejects the dimension as too high-cardinality' },
+  ]}
+  answer="b"
+  reveal="(c) would be convenient and CloudWatch does not stop you; it simply creates the series and bills for them. (a) is the reasonable-sounding assumption that makes this mistake common — dimensions *are* for slicing, but each unique combination is a separate metric with a separate charge. High-cardinality data belongs in structured logs, where customer_id is a queryable field costing nothing extra, and Logs Insights answers the same question on demand. Keep metrics low-cardinality: per service, per endpoint, per status class."
+/>
+
+## The decision this enables
+
+You can instrument a service so that the next incident is investigable rather than guessable — and you know which signal to reach for, and which one will quietly cost a fortune if you use it for the wrong thing.

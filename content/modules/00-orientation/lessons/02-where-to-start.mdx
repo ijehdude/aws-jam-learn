@@ -1,0 +1,81 @@
+---
+slug: where-to-start
+title: Where to start
+summary: The curriculum map, three honest routes through it, and how to tell which one is yours.
+estimatedMinutes: 9
+concepts: [region, availability-zone, well-architected]
+---
+
+Fifteen modules, roughly forty hours if you do all of it properly. Most people should not do all of it.
+
+## The map
+
+The curriculum mirrors the structure of the instructor-led *Architecting on AWS* course, because that structure is genuinely good: it builds networking before compute, compute before data, and everything before the capstone.
+
+- **1 Fundamentals** — geography, shared responsibility, Well-Architected. Everything else assumes this.
+- **2 Account Security** — IAM, policy evaluation, Organizations. The module people skip and then get wrong forever.
+- **3 Networking, Part 1** — VPCs, subnets, routing, security groups.
+- **4 Compute** — instance families, purchase options, EC2 against Fargate against Lambda.
+- **5 Storage** — block, file and object, and the lifecycle policies nobody writes.
+- **6 Databases** — Multi-AZ against read replicas, DynamoDB key design.
+- **7 Monitoring & Scaling** — load balancers, health checks, alarms worth being woken by.
+- **8-13** — automation, containers, advanced networking, serverless, edge, disaster recovery.
+- **14 Capstone** — build the whole thing.
+- **15 Forge Mode** — timed, scored scenario challenges.
+
+## Three routes
+
+<Compare
+  columns={['New to AWS', 'Some experience, aiming at SAA-C03', 'Working architect with gaps']}
+  rows={[
+    { label: 'Start at', values: ['Module 1, in order', 'Module 1, quickly, then in order', 'The placement diagnostic'] },
+    { label: 'Pace', values: ['One module per week', 'Two modules per week', 'Whatever the diagnostic says'] },
+    { label: 'Skip', values: ['Nothing', 'Lessons you can already summarise — but do the drills anyway', 'Whole modules the diagnostic marks Solid or Sharp'] },
+    { label: 'Do not skip', values: ['The labs', 'The checkpoints and the review queue', 'Module 2 — almost everyone has gaps here'] },
+    { label: 'Finish with', values: ['The capstone', 'Forge Mode, in ranked mode', 'Forge Mode, immediately'] },
+  ]}
+  chooseWhen={[
+    'You could not confidently explain what an Availability Zone protects you from.',
+    'You have used AWS and never had to defend a design decision to anyone.',
+    'You run things in production and know roughly which topics you avoid.',
+  ]}
+/>
+
+<Callout type="gotcha">
+The most common self-assessment error is assuming module 2 is the easy one because IAM looks like a permissions system you have used before. Policy evaluation order, the difference between an SCP and an identity policy, and what `iam:PassRole` actually grants are where experienced people lose points — on the exam and in production.
+</Callout>
+
+## The placement diagnostic
+
+Twenty questions, about ten minutes. It probes each module, adjusts as it goes, and gives you a recommended order.
+
+Two things it deliberately does not do:
+
+- **It does not lock anything.** Everything stays open regardless of the result. The output is an ordering, not a gate.
+- **It does not explain the answers.** It is measuring, not teaching, and knowing the answers afterwards would contaminate the drills. The explanations are waiting in the drills.
+
+If you are new to AWS, skip it — it will tell you to start at the beginning, which you already know.
+
+## A cadence you will keep
+
+The honest version, from what actually works:
+
+- **Twenty to forty minutes, most days**, beats three hours on a Sunday. Spacing is doing real work here, not just scheduling.
+- **Start each session with the review queue.** It is ten minutes and it is the highest-return part of the day.
+- **One module per week** is a comfortable pace with a job. Two is achievable and starts to feel like cramming.
+- **Do the labs.** They are the part people skip, and they are where the reading turns into something you can do.
+
+<Callout type="cost">
+None of this touches an AWS account, so it costs nothing to run. When you do want to build for real — and you should — every lab ends with a CloudFormation template you can deploy yourself. Set a budget alarm on that account before your first deploy, not after.
+</Callout>
+
+<Decision
+  question="You have used AWS at work for two years, mostly EC2 and S3, and you are aiming at the SAA-C03 exam in three months. Where do you start?"
+  options={[
+    { id: 'a', text: 'The placement diagnostic, then follow its recommended order' },
+    { id: 'b', text: 'Module 1, working through everything in order' },
+    { id: 'c', text: 'Module 8, since the first seven cover things you have used' },
+  ]}
+  answer="a"
+  reveal="(c) is the trap this route exists to prevent: having *used* EC2 and S3 is not the same as being able to defend a purchase-option choice or write a lifecycle policy, and two years of production experience usually leaves large gaps in IAM and networking specifically. (b) is safe and will have you reading things you know for a fortnight. (a) costs ten minutes and tells you which of your assumptions about yourself are wrong — which is exactly the information you need before spending three months."
+/>

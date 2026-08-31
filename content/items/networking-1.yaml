@@ -1,0 +1,1595 @@
+# Module 3 — Networking, Part 1.
+# Every incorrect option carries a `constraint_flip`: the different constraint
+# under which that wrong answer would have been the right one (PRD §4 beat 3).
+# The content lint fails the build if one is missing.
+
+# ─────────────────────────── addressing & CIDR ───────────────────────────
+
+- id: net1-cidr-usable-01
+  type: mcq
+  module: networking-1
+  domain: performant
+  concepts: [cidr, reserved-addresses]
+  difficulty: easy
+  stem: >
+    You create a subnet with the CIDR block 10.0.4.0/26. How many IP addresses
+    in that subnet can actually be assigned to your instances?
+  options:
+    - id: a
+      text: "59"
+      correct: true
+      why: >
+        A /26 holds 64 addresses. AWS reserves five in every subnet — network
+        address, VPC router, DNS, one held for future use, and broadcast —
+        leaving 59 assignable.
+    - id: b
+      text: "64"
+      correct: false
+      why: >
+        64 is the total size of the block, not the usable count. It ignores the
+        five addresses AWS takes in every subnet.
+      constraint_flip: >
+        On a traditional on-premises network the arithmetic would be
+        64 minus 2 — network and broadcast only. AWS takes three more for the
+        router, DNS and future use, which is what makes cloud subnet maths
+        differ from the textbook version.
+    - id: c
+      text: "62"
+      correct: false
+      why: >
+        62 is the classic on-premises answer: 64 minus the network and
+        broadcast addresses. AWS reserves three additional addresses.
+      constraint_flip: >
+        If you were sizing a VLAN on your own switching gear, 62 would be
+        exactly right — the extra three reservations are specific to how a VPC
+        implements its router and DNS resolver.
+    - id: d
+      text: "26"
+      correct: false
+      why: >
+        26 is the prefix length, not a count of addresses. The prefix length
+        says how many bits are fixed; the address count is 2^(32-26).
+      constraint_flip: >
+        The number after the slash would be the meaningful count if CIDR
+        notation described hosts rather than network bits — some older
+        documentation writes "a 26-bit network", which is where the confusion
+        usually starts.
+  explanation: >
+    Usable addresses = 2^(32 - prefix) - 5. For a /26 that is 64 - 5 = 59.
+    Keep three anchors in your head — /24 is 251 usable, /26 is 59, /28 is 11 —
+    and interpolate.
+  reference:
+    - label: "Subnet CIDR blocks"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html"
+  variants: 3
+
+- id: net1-cidr-collision-02
+  type: scenario
+  module: networking-1
+  domain: resilient
+  concepts: [address-planning, cidr, vpc]
+  difficulty: medium
+  stem: >
+    Your company runs a production VPC on 10.0.0.0/16. You are acquiring a
+    business whose entire AWS estate also sits on 10.0.0.0/16, and the two
+    environments must exchange traffic within six months. Both estates are
+    live and cannot take extended downtime. What is the only approach that
+    actually establishes routed connectivity between them?
+  options:
+    - id: a
+      text: "Re-address one side onto a non-overlapping range before connecting them"
+      correct: true
+      why: >
+        VPC peering, Transit Gateway and Site-to-Site VPN all perform
+        destination lookups on IP addresses. Overlapping CIDRs make the lookup
+        ambiguous, so AWS rejects the attachment outright. Someone has to move.
+    - id: b
+      text: "Create a VPC peering connection and use longest-prefix-match routes to disambiguate"
+      correct: false
+      why: >
+        Peering refuses to establish at all when the CIDRs overlap. There is no
+        route table trick available, because the connection never comes up.
+      constraint_flip: >
+        Longest-prefix match is exactly the right instinct when the ranges are
+        merely adjacent or nested but distinct — for example peering a
+        10.0.0.0/16 to a 10.1.0.0/16 while a more specific 10.1.5.0/24 route
+        sends part of that traffic elsewhere.
+    - id: c
+      text: "Attach both VPCs to a Transit Gateway and let it handle the translation"
+      correct: false
+      why: >
+        Transit Gateway is a router, not a NAT device. It has the same
+        overlapping-CIDR restriction that peering does.
+      constraint_flip: >
+        Transit Gateway is the right answer the moment you have more than a
+        handful of *non-overlapping* VPCs to interconnect — it replaces the
+        n-squared mesh of peering connections with a hub. That is the module 10
+        conversation, and it assumes the address planning was done first.
+    - id: d
+      text: "Put a NAT gateway in front of each VPC so the overlapping ranges are hidden"
+      correct: false
+      why: >
+        A NAT gateway performs source translation for internet-bound traffic
+        only. It cannot present one private range as another to a peer network.
+      constraint_flip: >
+        A NAT *instance* or third-party appliance doing bidirectional or
+        one-to-one NAT can genuinely bridge overlapping networks — it is a real
+        pattern for short-lived migrations, at the cost of running and scaling
+        the appliance yourself.
+  explanation: >
+    This is why address planning is the expensive decision. Overlapping CIDRs
+    are not a performance problem or a security problem; they are a hard block
+    on every AWS-native connectivity option. Allocate ranges centrally, leave
+    gaps, and assume every VPC will eventually need to talk to another one.
+  reference:
+    - label: "VPC peering limitations"
+      url: "https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html"
+  variants: 2
+
+- id: net1-cidr-immutable-03
+  type: mcq
+  module: networking-1
+  domain: resilient
+  concepts: [vpc, secondary-cidr, vpc-quota]
+  difficulty: medium
+  stem: >
+    A VPC was created with 10.30.0.0/24 and is now nearly out of addresses.
+    The workload cannot be rebuilt this quarter. What can you actually do?
+  options:
+    - id: a
+      text: "Associate additional non-overlapping CIDR blocks with the existing VPC"
+      correct: true
+      why: >
+        A VPC supports up to five IPv4 CIDR blocks — one primary plus four
+        secondary. New subnets can be carved from the secondary blocks without
+        touching anything that already exists.
+    - id: b
+      text: "Modify the primary CIDR from /24 to /16"
+      correct: false
+      why: >
+        The primary CIDR block is fixed at creation. There is no API call that
+        resizes it.
+      constraint_flip: >
+        If the VPC were still empty, deleting and recreating it with the right
+        prefix would be the correct move — and it is why the prefix deserves
+        real thought on day one rather than a resize later.
+    - id: c
+      text: "Delete unused subnets to free addresses back into the VPC pool"
+      correct: false
+      why: >
+        Deleting subnets returns their ranges to the VPC's unallocated space,
+        but the VPC only ever had 256 addresses. It does not create new space.
+      constraint_flip: >
+        Reclaiming subnet space is the right fix when the VPC block is large
+        but fragmented — over-provisioned subnets from an old design leaving no
+        contiguous room for a new tier.
+    - id: d
+      text: "Enable IPv6 on the VPC to bypass the IPv4 shortage"
+      correct: false
+      why: >
+        Adding an IPv6 block does not extend the IPv4 space, and instances that
+        need IPv4 connectivity still consume IPv4 addresses.
+      constraint_flip: >
+        Dual-stack or IPv6-only subnets are a genuine answer to address
+        exhaustion when you control the whole call path and every dependency
+        speaks IPv6 — increasingly common for internal service meshes, still
+        rare for anything talking to legacy or third-party endpoints.
+  explanation: >
+    Primary CIDR is immutable; secondary CIDRs are the escape hatch, capped at
+    four. They must not overlap the existing blocks or any route in the VPC.
+    Treat them as a patch — the plan is still to size correctly up front.
+  reference:
+    - label: "VPC CIDR blocks"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/configure-your-vpc.html"
+  variants: 2
+
+# ────────────────────────── subnets & availability ───────────────────────
+
+- id: net1-subnet-az-span-04
+  type: mcq
+  module: networking-1
+  domain: resilient
+  concepts: [subnet, availability-zone, vpc]
+  difficulty: easy
+  stem: >
+    Which statement correctly describes the relationship between a VPC, a
+    subnet and an Availability Zone?
+  options:
+    - id: a
+      text: "A VPC spans all AZs in its Region; each subnet lives in exactly one AZ"
+      correct: true
+      why: >
+        The VPC is a Regional construct. A subnet is pinned to a single AZ,
+        which is precisely why placing subnets across zones is what delivers
+        availability.
+    - id: b
+      text: "A VPC lives in one AZ; subnets can span multiple AZs within it"
+      correct: false
+      why: >
+        This inverts the model. Nothing about a VPC is AZ-scoped, and no subnet
+        has ever spanned two zones.
+      constraint_flip: >
+        Some other clouds do let a subnet span zones, and a few on-premises
+        stretched-VLAN designs behave this way. Carrying that model into AWS is
+        the single most common source of accidental single-AZ architectures.
+    - id: c
+      text: "Both the VPC and its subnets span all AZs in the Region automatically"
+      correct: false
+      why: >
+        If subnets spanned zones, an AZ failure would be invisible — and there
+        would be no design decision to make about placement. Subnets do not.
+      constraint_flip: >
+        This is a fair description of Regional *services* — S3, DynamoDB and
+        SQS really are Region-scoped and zone-transparent. The distinction is
+        between things you place and things AWS places for you.
+    - id: d
+      text: "A VPC spans Regions; subnets are Region-scoped"
+      correct: false
+      why: >
+        A VPC never spans Regions. Cross-Region connectivity requires an
+        explicit peering, Transit Gateway peering or VPN attachment.
+      constraint_flip: >
+        A few AWS constructs genuinely are global — IAM, Route 53 and
+        CloudFront among them. Networking primitives are not; every VPC belongs
+        to exactly one Region.
+  explanation: >
+    VPC = Region. Subnet = one AZ. Everything about high availability inside a
+    VPC follows from that second fact.
+  reference:
+    - label: "VPCs and subnets"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html"
+  variants: 3
+
+- id: net1-public-subnet-def-05
+  type: mcq
+  module: networking-1
+  domain: secure
+  concepts: [public-subnet, route-table, igw]
+  difficulty: easy
+  stem: >
+    A subnet is tagged Name=public-web-a and has auto-assign public IPv4
+    enabled. Its route table contains only 10.0.0.0/16 → local. Is it a public
+    subnet?
+  options:
+    - id: a
+      text: "No — a subnet is public only if its route table routes 0.0.0.0/0 to an internet gateway"
+      correct: true
+      why: >
+        Public and private are descriptions of routing, not of names, tags or
+        IP assignment settings. With only the local route, nothing in this
+        subnet can reach or be reached from the internet.
+    - id: b
+      text: "Yes — auto-assign public IPv4 is what makes a subnet public"
+      correct: false
+      why: >
+        Auto-assign gives instances a public IP address, but with no route to
+        an internet gateway that address is unreachable and unusable.
+      constraint_flip: >
+        Auto-assign is the setting that matters once the internet gateway route
+        already exists — an instance in a genuinely public subnet with no
+        public IP cannot use the gateway, so the two must be true together.
+    - id: c
+      text: "Yes — the Name tag identifies the subnet type to the VPC service"
+      correct: false
+      why: >
+        Tags are metadata. No AWS networking behaviour reads the Name tag.
+      constraint_flip: >
+        Tags do drive real behaviour when something is reading them — the
+        Kubernetes AWS load balancer controller genuinely selects subnets by
+        the kubernetes.io/role/elb tag. That is the controller acting on the
+        tag, not the VPC.
+    - id: d
+      text: "It depends on whether the attached security groups allow inbound traffic"
+      correct: false
+      why: >
+        Security groups decide what is authorised once traffic can arrive.
+        They do not create the path.
+      constraint_flip: >
+        Once the internet gateway route is in place, the security group is
+        exactly what decides whether anything actually gets through — which is
+        why "public subnet" and "publicly reachable resource" are two separate
+        checks.
+  explanation: >
+    One row of one route table defines it: 0.0.0.0/0 → igw-xxxx. Nothing else
+    does. Audit subnets by reading route tables, never by reading names.
+  reference:
+    - label: "Subnet routing"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html"
+  variants: 3
+
+- id: net1-subnet-sizing-06
+  type: tradeoff
+  module: networking-1
+  domain: resilient
+  concepts: [subnet, reserved-addresses, address-planning]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    An Auto Scaling group runs 40 instances at steady state and doubles briefly
+    during rolling deployments. It will be deployed into one subnet per AZ
+    across three AZs, inside a 10.0.0.0/16 VPC with plenty of free space. The
+    priority is avoiding operational incidents, not conserving addresses.
+    Which subnet prefix do you choose for each zone?
+  options:
+    - id: a
+      text: "/24 per zone — 251 usable each"
+      correct: true
+      why: >
+        Roughly 14 instances per zone at steady state, 28 during a deploy, and
+        251 usable leaves close to nine times headroom. Addresses inside a VPC
+        are free, and the VPC has space, so there is no reason to run this tight.
+    - id: b
+      text: "/27 per zone — 27 usable each"
+      correct: false
+      why: >
+        27 usable covers the deployment peak today with almost nothing spare.
+        A modest traffic increase or a slower instance drain during a deploy
+        exhausts it, and launches fail with InsufficientFreeAddressesInSubnet.
+      constraint_flip: >
+        A /27 is a sensible choice when the address space itself is scarce —
+        a VPC carved from a tightly rationed corporate allocation, where every
+        /24 you take is one another team cannot have.
+    - id: c
+      text: "/22 per zone — 1019 usable each"
+      correct: false
+      why: >
+        It works, but it consumes three quarters of the /16's low range for one
+        tier and leaves noticeably less room for the tiers that come later.
+      constraint_flip: >
+        A /22 is right when the tier genuinely reaches thousands of interfaces
+        — large EKS clusters assigning pod IPs from the subnet routinely need
+        this, because every pod consumes a subnet address, not just every node.
+    - id: d
+      text: "/28 per zone — 11 usable each, adding more subnets as needed"
+      correct: false
+      why: >
+        11 usable cannot even hold steady state. Adding subnets mid-incident
+        means new route table associations and Auto Scaling group changes under
+        pressure.
+      constraint_flip: >
+        A /28 is a reasonable size for a genuinely fixed, tiny population — a
+        pair of NAT gateways, a VPC endpoint interface, or a two-node
+        management appliance that will never scale.
+  explanation: >
+    With the stated priority — avoid incidents, addresses are not scarce — the
+    answer is the size that makes exhaustion implausible without eating the
+    address plan. Subnet sizing is only a trade-off when address space is
+    genuinely constrained; when it is not, size up.
+  reference:
+    - label: "Subnet sizing for IPv4"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html"
+  variants: 2
+
+# ─────────────────────────── routing & gateways ──────────────────────────
+
+- id: net1-local-route-07
+  type: mcq
+  module: networking-1
+  domain: secure
+  concepts: [route-table, vpc]
+  difficulty: medium
+  stem: >
+    A security team wants all traffic between two subnets in the same VPC to
+    pass through an inspection appliance. They add a route in each subnet's
+    route table sending the other subnet's /24 to the appliance's network
+    interface. Traffic still flows directly. Why?
+  options:
+    - id: a
+      text: "The local route for the VPC CIDR cannot be overridden by a more specific route"
+      correct: true
+      why: >
+        The local route is special-cased. Inside the VPC CIDR it always wins,
+        regardless of prefix length, and it cannot be removed or replaced. This
+        is deliberate — it guarantees intra-VPC reachability.
+    - id: b
+      text: "Route tables only apply to traffic leaving the VPC"
+      correct: false
+      why: >
+        Route tables are consulted for every packet leaving a subnet, including
+        packets destined for another subnet in the same VPC.
+      constraint_flip: >
+        This is a fair description of an internet gateway, which really is only
+        involved in traffic crossing the VPC boundary. Confusing the gateway's
+        scope with the route table's is the usual source of this belief.
+    - id: c
+      text: "The appliance's network interface must have source/destination check disabled first"
+      correct: false
+      why: >
+        That check does have to be disabled for an appliance to forward
+        traffic — but it is not why the route is being ignored here. The route
+        never wins in the first place.
+      constraint_flip: >
+        Source/destination check is exactly the thing to look at when traffic
+        *does* reach the appliance and then vanishes — the classic symptom of a
+        NAT or firewall instance silently dropping forwarded packets.
+    - id: d
+      text: "Both subnets share the main route table, so the new routes were never applied"
+      correct: false
+      why: >
+        Even with the routes correctly placed in the right tables, the local
+        route would still take precedence.
+      constraint_flip: >
+        An unnoticed main route table association is a genuinely common cause
+        of "my route change did nothing" — it is worth checking first in almost
+        any other routing puzzle, just not this one.
+  explanation: >
+    To inspect traffic between subnets in one VPC you cannot use routing. Use
+    separate VPCs with a Gateway Load Balancer between them, or enforce the
+    boundary with security groups. Routing-based inspection works across a VPC
+    edge, not inside it.
+  reference:
+    - label: "Route table concepts"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/VpcSubnetRouting.html"
+  variants: 2
+
+- id: net1-main-route-table-08
+  type: mcq
+  module: networking-1
+  domain: secure
+  concepts: [main-route-table, route-table, subnet]
+  difficulty: medium
+  stem: >
+    A new subnet is created and no route table association is made. Which
+    route table governs its traffic?
+  options:
+    - id: a
+      text: "The VPC's main route table, implicitly"
+      correct: true
+      why: >
+        Every subnet has exactly one route table. Without an explicit
+        association it inherits the main route table, which is why editing the
+        main table can change the behaviour of subnets nobody was thinking about.
+    - id: b
+      text: "No route table — the subnet is fully isolated until one is attached"
+      correct: false
+      why: >
+        A subnet is never without a route table. The implicit association is
+        automatic and invisible in most console views.
+      constraint_flip: >
+        Full isolation is achievable, and sometimes exactly what you want — but
+        you get it by associating a deliberately empty table containing only the
+        local route, not by leaving the association off.
+    - id: c
+      text: "The route table of the most recently created subnet in the same AZ"
+      correct: false
+      why: >
+        Route table associations are per subnet and never inherited from
+        neighbours. Availability Zone plays no part in it.
+      constraint_flip: >
+        Sharing one route table across the subnets in a zone is a common and
+        reasonable *design* — one private table per AZ pointing at that zone's
+        NAT gateway. It has to be configured, not assumed.
+    - id: d
+      text: "The default network ACL determines routing for unassociated subnets"
+      correct: false
+      why: >
+        Network ACLs filter traffic. They have no routing function at all.
+      constraint_flip: >
+        The default NACL genuinely is the implicit fallback for *filtering* on
+        a new subnet, allowing all traffic in both directions. Same idea of a
+        silent default, different layer.
+  explanation: >
+    Implicit association is a standing footgun. Create a named route table per
+    tier per zone and associate every subnet explicitly, so a change to one
+    table can never surprise a subnet you were not editing.
+  reference:
+    - label: "Route tables"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/VpcSubnetRouting.html"
+  variants: 2
+
+- id: net1-nat-placement-09
+  type: scenario
+  module: networking-1
+  domain: resilient
+  concepts: [nat-gateway, public-subnet, route-table]
+  difficulty: medium
+  stem: >
+    Instances in a private subnet cannot reach the package repository. The
+    private route table shows 10.0.0.0/16 → local and 0.0.0.0/0 → nat-0a1b2c.
+    The NAT gateway reports state Available. Its Elastic IP is allocated. The
+    instances have no public IPs. What do you check next?
+  options:
+    - id: a
+      text: "Which subnet the NAT gateway is in, and whether that subnet routes 0.0.0.0/0 to an internet gateway"
+      correct: true
+      why: >
+        A NAT gateway must live in a public subnet. Placed in a private one it
+        reports Available, accepts traffic and has nowhere to forward it —
+        which presents as a timeout rather than an error.
+    - id: b
+      text: "Whether the instances have public IP addresses assigned"
+      correct: false
+      why: >
+        Instances behind a NAT gateway must not have public IPs. Their absence
+        is correct, not the fault.
+      constraint_flip: >
+        The public IP check is the right first move when the subnet routes
+        0.0.0.0/0 to an *internet gateway* — there, an instance without a
+        public IP genuinely cannot use the gateway and fails exactly this way.
+    - id: c
+      text: "Whether the VPC has DNS hostnames enabled"
+      correct: false
+      why: >
+        DNS settings would break name resolution, producing a resolution error
+        rather than a hang. And they would affect far more than this one path.
+      constraint_flip: >
+        enableDnsSupport and enableDnsHostnames are the right suspects when
+        resolution itself fails — particularly for VPC endpoint private DNS,
+        which silently stops working when hostnames are disabled.
+    - id: d
+      text: "Whether the NAT gateway's security group allows outbound traffic"
+      correct: false
+      why: >
+        A NAT gateway has no security group. It is a managed VPC construct, not
+        an interface you attach rules to.
+      constraint_flip: >
+        A self-managed NAT *instance* does have a security group, and it is one
+        of the first things to check there — one of several reasons the managed
+        gateway replaced the instance pattern for most workloads.
+  explanation: >
+    The NAT gateway is a forwarder, not a source of connectivity. It needs its
+    own path out: a public subnet with a 0.0.0.0/0 route to an internet
+    gateway. Available means the resource exists, not that it can reach anything.
+  reference:
+    - label: "NAT gateways"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+  variants: 2
+
+- id: net1-igw-vs-nat-10
+  type: tradeoff
+  module: networking-1
+  domain: secure
+  concepts: [igw, nat-gateway, private-subnet]
+  difficulty: easy
+  priority: blast-radius
+  stem: >
+    An internal batch processor must download vendor data files over HTTPS
+    every night. Nothing outside the VPC should ever be able to open a
+    connection to it. Minimising exposure is the stated priority. Which
+    egress design do you choose?
+  options:
+    - id: a
+      text: "Private subnet, 0.0.0.0/0 routed to a NAT gateway"
+      correct: true
+      why: >
+        Source NAT lets the processor initiate outbound connections while
+        offering no inbound mapping for anything on the internet to use. The
+        exposed surface is zero.
+    - id: b
+      text: "Public subnet with a public IP, and a security group allowing no inbound rules"
+      correct: false
+      why: >
+        It works today and depends entirely on the security group staying
+        correct. One over-permissive rule change and the host is directly
+        addressable from the internet.
+      constraint_flip: >
+        This is the right design for something that genuinely must accept
+        inbound connections — a bastion host or a load balancer node — where
+        the security group is doing deliberate work rather than standing
+        between you and an accident.
+    - id: c
+      text: "Private subnet with no default route, pulling files through a proxy in a public subnet"
+      correct: false
+      why: >
+        Also secure, and defensible — but it adds a proxy to build, patch,
+        scale and monitor to solve a problem the managed gateway already solves.
+      constraint_flip: >
+        An explicit proxy earns its keep when you need domain allow-listing,
+        content inspection or egress audit logging. A NAT gateway gives you no
+        visibility into *what* was fetched, only that traffic left.
+    - id: d
+      text: "Public subnet with an Elastic IP so the vendor can allow-list the source address"
+      correct: false
+      why: >
+        The allow-listing goal is real, but placing the host in a public subnet
+        to achieve it is unnecessary — a NAT gateway's Elastic IP is a stable
+        source address too.
+      constraint_flip: >
+        Attaching the Elastic IP directly to the instance is the right call when
+        the vendor must reach *in* to it — an inbound webhook or callback that
+        needs a fixed, addressable endpoint.
+  explanation: >
+    With blast radius as the priority, the answer is the option where the
+    exposed surface is structurally zero rather than conditionally zero. A NAT
+    gateway offers no inbound mapping at all, so there is no rule to get wrong.
+  reference:
+    - label: "NAT gateway basics"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+  variants: 2
+
+- id: net1-nat-per-az-11
+  type: tradeoff
+  module: networking-1
+  domain: cost
+  concepts: [nat-gateway, availability-zone, route-table]
+  difficulty: hard
+  priority: cost
+  stem: >
+    A three-AZ workload currently uses one NAT gateway in eu-west-1a, shared by
+    all three private route tables. It processes about 40 TB per month, evenly
+    generated across the three zones. Finance has asked for the cheapest
+    arrangement that does not reduce availability. What do you recommend?
+  options:
+    - id: a
+      text: "Deploy one NAT gateway per AZ and point each private route table at its zone-local gateway"
+      correct: true
+      why: >
+        Two extra hourly charges are small against roughly 27 TB per month
+        currently crossing zone boundaries and paying cross-AZ data transfer on
+        top of NAT processing. Availability improves as a side effect rather
+        than as a trade.
+    - id: b
+      text: "Keep the single NAT gateway — one hourly charge is always cheaper than three"
+      correct: false
+      why: >
+        It compares only the hourly line. At this volume the cross-AZ transfer
+        charge on two thirds of 40 TB dwarfs two extra hourly charges, and the
+        design keeps a single-AZ dependency.
+      constraint_flip: >
+        Below roughly a terabyte a month the hourly charges really do dominate,
+        and a single gateway is genuinely the cheaper choice — which is why this
+        is the standard shape for development environments.
+    - id: c
+      text: "Replace the NAT gateways with NAT instances on t4g.small to cut the hourly charge"
+      correct: false
+      why: >
+        The instance is cheaper per hour and you now own patching, failover,
+        scaling and a hard bandwidth ceiling. At 40 TB per month a small
+        instance is also a throughput bottleneck.
+      constraint_flip: >
+        A NAT instance is a reasonable choice for a low-traffic sandbox where
+        the hourly charge genuinely is the whole bill, and where an outage
+        costs nobody anything.
+    - id: d
+      text: "Route the traffic through an internet gateway instead by assigning public IPs to the instances"
+      correct: false
+      why: >
+        This removes NAT charges by removing NAT — and makes every instance
+        directly addressable from the internet. It trades a cost line for an
+        exposure problem nobody asked for.
+      constraint_flip: >
+        Public IPs on instances are the right answer for genuinely public,
+        stateless nodes that must accept inbound traffic — and for those, the
+        absence of NAT charges is a real and legitimate saving.
+  explanation: >
+    NAT gateway cost has two components — hourly and per-GB processed — and a
+    shared gateway silently adds a third, cross-AZ data transfer, on every byte
+    from the other zones. Above a few TB per month, per-AZ gateways usually win
+    on cost and on availability simultaneously.
+  reference:
+    - label: "NAT gateway pricing and placement"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
+  variants: 2
+
+- id: net1-route-precedence-12
+  type: mcq
+  module: networking-1
+  domain: performant
+  concepts: [route-table]
+  difficulty: medium
+  stem: >
+    A route table contains 10.0.0.0/16 → local, 172.16.0.0/12 → vgw-1,
+    172.16.5.0/24 → pcx-1 and 0.0.0.0/0 → nat-1. A packet is sent to
+    172.16.5.40. Where does it go?
+  options:
+    - id: a
+      text: "pcx-1, because /24 is the longest matching prefix"
+      correct: true
+      why: >
+        Longest prefix match: 172.16.5.0/24 is more specific than
+        172.16.0.0/12, and both are more specific than 0.0.0.0/0. Neither the
+        local route nor the default route is involved.
+    - id: b
+      text: "vgw-1, because the on-premises route was defined first"
+      correct: false
+      why: >
+        Route tables have no ordering. Definition order, creation time and
+        console position are all irrelevant.
+      constraint_flip: >
+        Order genuinely decides the outcome in a network ACL, where numbered
+        rules are evaluated in sequence and the first match wins. Carrying that
+        model across to route tables is a natural mistake.
+    - id: c
+      text: "nat-1, because 0.0.0.0/0 catches everything not destined for the VPC"
+      correct: false
+      why: >
+        The default route is the least specific match and only applies when
+        nothing else matches.
+      constraint_flip: >
+        Remove both 172.16.x routes and this becomes correct — the default
+        route is exactly what carries traffic to any destination you have not
+        described explicitly.
+    - id: d
+      text: "It is dropped, because 172.16.5.40 is outside the VPC CIDR"
+      correct: false
+      why: >
+        Being outside the VPC CIDR is normal. Traffic is only dropped when no
+        route matches at all, and here two do.
+      constraint_flip: >
+        A silent drop is exactly what happens when the table has no 0.0.0.0/0
+        route and the destination matches nothing — the standard, intentional
+        behaviour of a fully isolated data subnet.
+  explanation: >
+    Longest prefix wins, with one exception: the local route for the VPC CIDR
+    always wins inside the VPC and cannot be overridden at any prefix length.
+  reference:
+    - label: "Route priority"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/VpcSubnetRouting.html"
+  variants: 3
+
+# ────────────────────── security groups & network ACLs ───────────────────
+
+- id: net1-sg-vs-nacl-13
+  type: tradeoff
+  module: networking-1
+  domain: secure
+  concepts: [nacl, security-group]
+  difficulty: medium
+  priority: blast-radius
+  stem: >
+    A subnet hosts an internal API. You must block a single abusive IP range
+    immediately, across every instance in the subnet, including instances
+    launched in the next five minutes.
+  options:
+    - id: a
+      text: "Add a deny rule to the subnet's network ACL"
+      correct: true
+      why: >
+        NACLs are stateless, subnet-scoped, support explicit deny, and apply to
+        every instance in the subnet including ones not yet launched.
+    - id: b
+      text: "Add a deny rule to the security group attached to the instances"
+      correct: false
+      why: >
+        Security groups have no deny rules — they are allow-only. There is no
+        rule you can write that expresses this.
+      constraint_flip: >
+        If the goal were to *permit* a specific source rather than block one,
+        and you controlled every instance's group membership, the security group
+        would be the right layer — it is stateful and follows the instance
+        wherever it moves.
+    - id: c
+      text: "Update the route table to blackhole the range"
+      correct: false
+      why: >
+        Route tables control destinations, not sources. You cannot filter
+        inbound traffic by source address with a route.
+      constraint_flip: >
+        If you needed to stop your *own* instances from reaching a known
+        malicious destination range, a blackhole route is exactly the tool —
+        and it applies subnet-wide, just in the other direction.
+    - id: d
+      text: "Attach an AWS WAF web ACL with an IP set rule"
+      correct: false
+      why: >
+        WAF attaches to CloudFront, an Application Load Balancer or API
+        Gateway — not to a subnet or an instance. An internal API reached
+        directly has nothing for WAF to sit on.
+      constraint_flip: >
+        Put an Application Load Balancer in front of that API and WAF becomes
+        the better answer: it blocks by IP set, rate-limits and inspects
+        request content, none of which a NACL can do.
+  explanation: >
+    Layer choice follows scope and semantics: subnet-wide, explicit deny,
+    applies before the instance exists → network ACL. Instance-scoped, allow
+    only, follows the workload → security group.
+  reference:
+    - label: "Network ACLs"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+  variants: 3
+
+- id: net1-ephemeral-ports-14
+  type: mcq
+  module: networking-1
+  domain: secure
+  concepts: [nacl, ephemeral-ports, security-group]
+  difficulty: hard
+  stem: >
+    A web server in a public subnet is reachable on port 443 — the TLS
+    handshake starts and then hangs. The security group allows 443 inbound and
+    all traffic outbound. The subnet's network ACL allows 443 inbound and, on
+    the outbound side, only ports 80 and 443. What is wrong?
+  options:
+    - id: a
+      text: "The network ACL must allow outbound ports 1024-65535 for reply traffic"
+      correct: true
+      why: >
+        NACLs are stateless. The reply leaves from 443 to the client's
+        ephemeral port, and that outbound packet is evaluated against outbound
+        rules which only permit 80 and 443. The reply is dropped.
+    - id: b
+      text: "The security group needs an explicit outbound rule for port 443"
+      correct: false
+      why: >
+        Security groups are stateful — replies to an allowed inbound connection
+        are permitted automatically — and this one allows all outbound anyway.
+      constraint_flip: >
+        Outbound security group rules matter enormously for connections the
+        instance *initiates*: locking egress down to a specific database
+        security group on 5432 is exactly how you stop a compromised web tier
+        from calling out.
+    - id: c
+      text: "The network ACL inbound rules must also allow ephemeral ports"
+      correct: false
+      why: >
+        Inbound ephemeral rules matter for connections the instance initiates,
+        where replies arrive on high ports. Here the instance is the server.
+      constraint_flip: >
+        Reverse the direction and this is precisely right — an instance calling
+        an external API needs inbound ephemeral ports allowed on the NACL, or
+        the API's response never gets back in.
+    - id: d
+      text: "The route table is missing a 0.0.0.0/0 route to the internet gateway"
+      correct: false
+      why: >
+        Without that route the inbound request could not have arrived and the
+        handshake would never have started.
+      constraint_flip: >
+        A missing default route is the right diagnosis when nothing connects at
+        all rather than connecting and hanging — no SYN-ACK, immediate timeout,
+        no server-side log entry.
+  explanation: >
+    Half-open connections and hangs are the signature of a stateless filter
+    dropping return traffic. Stateful security group plus stateless NACL means
+    you must reason about both directions separately for the NACL.
+  reference:
+    - label: "Network ACLs and ephemeral ports"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+  variants: 2
+
+- id: net1-sg-referencing-15
+  type: mcq
+  module: networking-1
+  domain: secure
+  concepts: [sg-referencing, security-group, multi-tier-vpc]
+  difficulty: medium
+  stem: >
+    An app tier spans two subnets today and will spread across three zones next
+    quarter. It must reach a PostgreSQL database and nothing else should. How
+    do you write the database's inbound rule so it never needs editing again?
+  options:
+    - id: a
+      text: "Allow TCP 5432 with the app tier's security group id as the source"
+      correct: true
+      why: >
+        Referencing a security group authorises membership rather than address
+        space. Instances can move subnet, zone or Region-side design entirely
+        and the rule stays correct.
+    - id: b
+      text: "Allow TCP 5432 from the CIDR blocks of the app subnets"
+      correct: false
+      why: >
+        It breaks the moment a third subnet is added, and it authorises
+        everything else that happens to be in those ranges — not just the app tier.
+      constraint_flip: >
+        CIDR sources are the only option when the traffic originates outside the
+        VPC: an on-premises range arriving over VPN, or a peered VPC that
+        security group referencing cannot reach across without extra setup.
+    - id: c
+      text: "Allow TCP 5432 from the VPC CIDR"
+      correct: false
+      why: >
+        This authorises every instance in the VPC, including the public-facing
+        tier. It is the lateral-movement path an attacker is looking for.
+      constraint_flip: >
+        A VPC-wide source is defensible for something genuinely VPC-wide and
+        low-risk — an internal NTP or metrics endpoint that every host is meant
+        to reach.
+    - id: d
+      text: "Allow TCP 5432 from 0.0.0.0/0 and rely on the private subnet for protection"
+      correct: false
+      why: >
+        Routing and authorisation are separate controls. If either the routing
+        assumption or the subnet placement changes, nothing is left.
+      constraint_flip: >
+        0.0.0.0/0 is correct on a genuinely public listener — the HTTPS rule on
+        an internet-facing load balancer's security group is exactly this, and
+        should be.
+  explanation: >
+    Security group referencing turns network rules into statements about roles:
+    "the app tier may reach the database on 5432". Those statements survive
+    scaling, re-subnetting and re-zoning; CIDR-based rules do not.
+  reference:
+    - label: "Security group rules"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html"
+  variants: 3
+
+- id: net1-sg-nacl-multi-16
+  type: multi
+  module: networking-1
+  domain: secure
+  concepts: [security-group, nacl]
+  difficulty: medium
+  stem: >
+    Select the THREE statements that are true of network ACLs but not of
+    security groups.
+  options:
+    - id: a
+      text: "Rules are evaluated in numbered order and the first match wins"
+      correct: true
+      why: >
+        NACL rules carry numbers and are evaluated in ascending order until one
+        matches. Security groups evaluate all rules and allow on any match.
+    - id: b
+      text: "They support explicit deny rules"
+      correct: true
+      why: >
+        Deny is a NACL-only verb. Security groups can only express allow.
+    - id: c
+      text: "They apply automatically to every instance in the subnet, including future ones"
+      correct: true
+      why: >
+        A NACL is bound to the subnet, so anything launched into it inherits
+        the rules with no attachment step.
+    - id: d
+      text: "They are stateful, so reply traffic is permitted automatically"
+      correct: false
+      why: >
+        This is true of security groups and specifically not of NACLs, which
+        evaluate each direction independently.
+      constraint_flip: >
+        If the question asked which properties belong to security groups, this
+        would be the first one to select — statefulness is the single biggest
+        practical difference between the two layers.
+    - id: e
+      text: "They can use another security group as a rule source"
+      correct: false
+      why: >
+        Referencing is a security group feature. NACL rules only take CIDR
+        ranges.
+      constraint_flip: >
+        This becomes the right selection for any question about maintaining
+        tier isolation as a fleet scales — referencing is exactly the mechanism
+        that makes those rules survive change.
+  explanation: >
+    Ordered evaluation, explicit deny and subnet-wide automatic scope are the
+    three properties that make a NACL the right tool for coarse, blanket,
+    blocking rules — and the wrong tool for everything else.
+  reference:
+    - label: "Compare security groups and network ACLs"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-comparison.html"
+  variants: 2
+
+- id: net1-default-nacl-17
+  type: mcq
+  module: networking-1
+  domain: secure
+  concepts: [nacl, subnet]
+  difficulty: easy
+  stem: >
+    You create a new subnet and do not associate a network ACL. What filtering
+    applies to traffic entering and leaving it?
+  options:
+    - id: a
+      text: "The VPC's default network ACL, which allows all inbound and outbound traffic"
+      correct: true
+      why: >
+        Every subnet is associated with a NACL. Without an explicit one it gets
+        the VPC's default, which ships wide open so that new subnets work
+        immediately.
+    - id: b
+      text: "A custom network ACL is created automatically, denying all traffic"
+      correct: false
+      why: >
+        Nothing is created automatically, and the default allows rather than
+        denies.
+      constraint_flip: >
+        Deny-by-default is what you get from a NACL *you* create — a new custom
+        NACL starts denying everything, which is why associating one without
+        writing rules first takes a subnet offline instantly.
+    - id: c
+      text: "No filtering at the subnet level; only security groups apply"
+      correct: false
+      why: >
+        There is always a NACL in the path. In this case it happens to permit
+        everything, which is not the same as being absent.
+      constraint_flip: >
+        Practically speaking this is how most VPCs are run — the default NACL
+        is left permissive and all real filtering is done in security groups.
+        The distinction matters the moment someone edits that default.
+    - id: d
+      text: "The subnet inherits the network ACL of the first subnet created in the VPC"
+      correct: false
+      why: >
+        NACL associations are never inherited from other subnets.
+      constraint_flip: >
+        Association does carry over in one direction worth remembering: when
+        you associate a subnet with a new NACL, it is removed from the previous
+        one automatically, because a subnet has exactly one.
+  explanation: >
+    Default NACL: allows everything. Custom NACL: denies everything until you
+    write rules. That asymmetry catches people the first time they create one.
+  reference:
+    - label: "Default network ACL"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+  variants: 2
+
+- id: net1-sg-limits-18
+  type: mcq
+  module: networking-1
+  domain: performant
+  concepts: [security-group, vpc-quota]
+  difficulty: hard
+  stem: >
+    A platform team wants one security group per microservice, attached to
+    shared instances that run several services each. Instances are failing to
+    launch with a rule-limit error. Which constraint are they hitting?
+  options:
+    - id: a
+      text: "The combined limit on security groups per interface multiplied by rules per group"
+      correct: true
+      why: >
+        A network interface takes 5 security groups by default, raisable to 16,
+        and the product of groups and rules per group is itself capped. Many
+        small groups on one interface reaches that ceiling quickly.
+    - id: b
+      text: "The hard limit of 200 security groups per VPC"
+      correct: false
+      why: >
+        Security groups per VPC is a soft quota with a much higher ceiling, and
+        it would not surface as a launch failure on specific instances.
+      constraint_flip: >
+        A per-VPC group count really does become the binding constraint in
+        large shared-services VPCs with hundreds of workloads — there the fix
+        is a quota increase or splitting the VPC, not restructuring the groups.
+    - id: c
+      text: "The limit of 5 network interfaces per instance"
+      correct: false
+      why: >
+        Interface count is an instance-type property and unrelated to security
+        group rule limits.
+      constraint_flip: >
+        Interface limits are exactly what bites when a design gives each
+        microservice its own ENI for a distinct IP — a real pattern, and one
+        that runs into per-instance-type ENI caps rather than rule caps.
+    - id: d
+      text: "The limit of 60 rules per security group"
+      correct: false
+      why: >
+        Per-service groups are small. The problem is the aggregate across many
+        groups on one interface, not any single group being oversized.
+      constraint_flip: >
+        The 60-rule cap is the real blocker in the opposite design — one large
+        shared group listing every allowed CIDR, which is also the design that
+        security group referencing exists to replace.
+  explanation: >
+    Security group limits compose. Groups per interface and rules per group are
+    both capped, and so is their product. Referencing groups rather than
+    enumerating CIDRs keeps rule counts low and is the usual way out.
+  reference:
+    - label: "Security group quotas"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html"
+  variants: 2
+
+# ───────────────────────── design & synthesis ────────────────────────────
+
+- id: net1-design-payments-19
+  type: scenario
+  module: networking-1
+  domain: secure
+  concepts: [private-subnet, nat-gateway, route-table, multi-tier-vpc]
+  difficulty: medium
+  stem: >
+    A payments service must never be reachable from the public internet, but
+    must pull vendor security patches nightly. It runs across two AZs. Which
+    combination satisfies both requirements with the least standing exposure?
+  options:
+    - id: a
+      text: "Private subnets in both AZs, each routing 0.0.0.0/0 to a NAT gateway in its own AZ's public subnet"
+      correct: true
+      why: >
+        Private subnets give no inbound path at all, the NAT gateways provide
+        outbound-only egress for patching, and the per-AZ arrangement means one
+        zone failing does not stop the other zone patching.
+    - id: b
+      text: "Public subnets in both AZs with no public IPs assigned and restrictive security groups"
+      correct: false
+      why: >
+        Reachability then rests entirely on two settings staying correct. Enable
+        auto-assign or loosen one rule and the service is directly addressable.
+      constraint_flip: >
+        This is the correct shape for the load balancer tier in front of that
+        service — nodes that must be internet-reachable, where the security
+        group is doing intentional work rather than compensating for placement.
+    - id: c
+      text: "Private subnets in both AZs sharing a single NAT gateway in AZ a"
+      correct: false
+      why: >
+        Security is equivalent, but a failure in AZ a removes patching for both
+        zones — and the module frame specifies a 30-minute deployment window.
+      constraint_flip: >
+        A shared NAT gateway is the sensible default in a development
+        environment, where the hourly saving is real and an hour without
+        outbound access costs nothing.
+    - id: d
+      text: "Private subnets with no default route, and patches copied in manually from a bastion"
+      correct: false
+      why: >
+        Maximum isolation, but the nightly requirement becomes a manual
+        process, and the bastion becomes the standing exposure you were trying
+        to avoid.
+      constraint_flip: >
+        No-egress plus a controlled artifact path is exactly right for an
+        air-gapped or heavily regulated tier — where patches arrive through an
+        internal repository mirrored from a separate account, not by hand.
+  explanation: >
+    Two requirements, two mechanisms: routing removes inbound reachability,
+    and a NAT gateway restores outbound reach without restoring inbound. The
+    deployment window then dictates one gateway per zone.
+  reference:
+    - label: "VPC with public and private subnets"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-example-private-subnets-nat.html"
+  variants: 2
+
+- id: net1-ha-review-20
+  type: mcq
+  module: networking-1
+  domain: resilient
+  concepts: [availability-zone, subnet, multi-tier-vpc]
+  difficulty: easy
+  stem: >
+    You are reviewing a VPC design with nine subnets — three tiers, each with
+    three subnets, all in eu-west-1a. What is the single most important change?
+  options:
+    - id: a
+      text: "Redistribute the subnets so every tier appears in at least two Availability Zones"
+      correct: true
+      why: >
+        Nine subnets in one zone is a single-AZ architecture. No amount of
+        subnet, routing or security tuning survives that zone failing.
+    - id: b
+      text: "Consolidate each tier to a single larger subnet to simplify routing"
+      correct: false
+      why: >
+        Fewer subnets in one zone is still one zone. Simplicity is not the
+        problem here.
+      constraint_flip: >
+        Consolidation is a genuine improvement when a design has fragmented
+        into many tiny subnets *within* each zone — three /26s in one AZ doing
+        the job of one /24 add operational noise for nothing.
+    - id: c
+      text: "Add a network ACL to each tier for defence in depth"
+      correct: false
+      why: >
+        A reasonable hardening step, and completely orthogonal to the
+        availability defect in front of you.
+      constraint_flip: >
+        This becomes the leading recommendation when the design is already
+        multi-AZ and the review is about blast radius — coarse subnet-level
+        deny rules between tiers that a developer cannot remove.
+    - id: d
+      text: "Move the data tier into a separate VPC to isolate it"
+      correct: false
+      why: >
+        It adds peering, routing and operational complexity, and the data tier
+        would still be in one zone.
+      constraint_flip: >
+        A separate VPC is justified when the isolation requirement is a
+        compliance boundary rather than a network one — a cardholder data
+        environment that must be auditable as a distinct network.
+  explanation: >
+    Multi-AZ is the first check on any VPC review, before addressing, before
+    filtering. If every tier is not in at least two zones, nothing else in the
+    design matters yet.
+  reference:
+    - label: "Regions and Availability Zones"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/how-it-works.html"
+  variants: 2
+
+- id: net1-data-tier-egress-21
+  type: tradeoff
+  module: networking-1
+  domain: secure
+  concepts: [private-subnet, route-table, nat-gateway]
+  difficulty: hard
+  priority: blast-radius
+  stem: >
+    A database tier's private subnets currently route 0.0.0.0/0 to a NAT
+    gateway, copied from the app tier's configuration. The database calls no
+    external service. Minimising blast radius is the priority. What do you do?
+  options:
+    - id: a
+      text: "Remove the default route from the data subnets entirely"
+      correct: true
+      why: >
+        An unused route is a standing capability. Both data exfiltration and
+        opportunistic crypto-mining depend on egress existing; removing the
+        route removes the option rather than policing it.
+    - id: b
+      text: "Leave it — an unused route creates no exposure by itself"
+      correct: false
+      why: >
+        It creates no *inbound* exposure. It leaves outbound capability
+        available to anything that ends up executing on those hosts.
+      constraint_flip: >
+        Keeping the route is reasonable when the tier genuinely needs egress
+        that is hard to enumerate — a managed agent phoning home, a licence
+        server, an OS patch channel with no endpoint equivalent.
+    - id: c
+      text: "Keep the route and restrict outbound traffic with the database security group"
+      correct: false
+      why: >
+        Better than nothing, and it is a control someone can edit. The route is
+        the structural version of the same restriction.
+      constraint_flip: >
+        Egress security group rules are the right instrument when the tier
+        needs a *few* specific destinations — allowing outbound only to a
+        specific prefix list or security group is precise in a way route
+        removal cannot be.
+    - id: d
+      text: "Keep the route and add a network ACL denying outbound to 0.0.0.0/0"
+      correct: false
+      why: >
+        This blocks the traffic while leaving the path configured, and NACL
+        deny rules are blunt enough to catch things you did not intend.
+      constraint_flip: >
+        A subnet-level outbound deny is the pragmatic move when you cannot
+        change routing quickly — an incident where you need egress stopped in
+        seconds and the route table is managed by someone else's pipeline.
+  explanation: >
+    With blast radius as the priority, prefer removing a capability over
+    filtering it. If the database later needs one specific AWS service, a VPC
+    endpoint grants that single destination without restoring general egress —
+    which is the module 10 conversation.
+  reference:
+    - label: "Routing options for private subnets"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/VpcSubnetRouting.html"
+  variants: 2
+
+- id: net1-eip-cost-22
+  type: mcq
+  module: networking-1
+  domain: cost
+  concepts: [elastic-ip, nat-gateway, igw]
+  difficulty: medium
+  stem: >
+    A cost review flags a steady monthly charge for Elastic IP addresses in an
+    account where most instances were decommissioned months ago. What is the
+    most likely explanation?
+  options:
+    - id: a
+      text: "Elastic IPs remain allocated to the account and are billed whether or not they are attached to anything"
+      correct: true
+      why: >
+        Allocation is what is billed. Terminating an instance releases the
+        association but leaves the address allocated to the account until
+        someone explicitly releases it.
+    - id: b
+      text: "The internet gateway continues to bill hourly after the instances are gone"
+      correct: false
+      why: >
+        An internet gateway has no hourly charge at all. It is free to create
+        and free to keep.
+      constraint_flip: >
+        Hourly charges that persist after decommissioning are exactly what a
+        forgotten *NAT* gateway does — worth checking in the same review, for
+        much more money.
+    - id: c
+      text: "Public IPv4 addresses assigned automatically at launch are billed to the subnet"
+      correct: false
+      why: >
+        Auto-assigned public IPv4 is billed per address-hour while it exists,
+        but it disappears when the instance does. Nothing is billed to a subnet.
+      constraint_flip: >
+        Auto-assigned public IPv4 charges are the right suspect when the bill
+        scales with a *running* fleet — a large Auto Scaling group in public
+        subnets pays for every instance's address every hour.
+    - id: d
+      text: "Elastic IPs attached to a NAT gateway are billed twice"
+      correct: false
+      why: >
+        There is no double charge. The NAT gateway and its address bill on
+        their own separate lines.
+      constraint_flip: >
+        A NAT gateway genuinely does bill on two lines — hourly plus per-GB
+        processed — which is the double charge people are half-remembering here.
+  explanation: >
+    Idle Elastic IPs are among the most common small persistent charges in an
+    AWS account. Release addresses you are not using, and check for them
+    whenever a cost review flags a flat, unexplained line.
+  reference:
+    - label: "Elastic IP addresses"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/elastic-ip-addresses-eip.html"
+  variants: 2
+
+- id: net1-tier-chain-multi-23
+  type: multi
+  module: networking-1
+  domain: secure
+  concepts: [multi-tier-vpc, sg-referencing, private-subnet, route-table]
+  difficulty: hard
+  stem: >
+    Select the TWO changes that most improve a three-tier VPC where every
+    subnet is public, all tiers share one security group allowing 0.0.0.0/0 on
+    all ports, and all subnets are in a single AZ.
+  options:
+    - id: a
+      text: "Move the app and data tiers into private subnets and spread every tier across two AZs"
+      correct: true
+      why: >
+        This fixes the two structural defects at once: unnecessary internet
+        reachability for tiers that do not need it, and a complete absence of
+        zone redundancy.
+    - id: b
+      text: "Give each tier its own security group and chain them by reference on the specific ports required"
+      correct: true
+      why: >
+        One shared wide-open group means any compromised host can reach every
+        other host on every port. Per-tier groups referencing each other
+        restore the tier boundary.
+    - id: c
+      text: "Add a network ACL to each subnet denying inbound from 0.0.0.0/0"
+      correct: false
+      why: >
+        It would block the legitimate public traffic to the web tier along with
+        everything else, and it papers over the routing and grouping defects
+        rather than fixing them.
+      constraint_flip: >
+        Subnet-level deny rules are a strong addition *after* the tiers are
+        properly separated — as a coarse guardrail on the data tier that no
+        single security group edit can undo.
+    - id: d
+      text: "Enable VPC Flow Logs on all subnets"
+      correct: false
+      why: >
+        Valuable for detection and forensics, and it changes nothing about the
+        exposure. Logging an ongoing problem is not fixing it.
+      constraint_flip: >
+        Flow Logs become the top recommendation when the design is already
+        sound and the gap is visibility — you cannot investigate a lateral
+        movement you have no record of.
+    - id: e
+      text: "Replace the shared security group with a single group allowing the VPC CIDR on all ports"
+      correct: false
+      why: >
+        It removes internet exposure but preserves full lateral movement inside
+        the VPC, which is the more valuable half of the attack path.
+      constraint_flip: >
+        A VPC-wide allow is acceptable for a genuinely VPC-wide, low-risk
+        service — an internal metrics scraper or NTP endpoint that every host
+        is meant to reach.
+  explanation: >
+    Structural fixes before detective ones. Placement and routing decide what
+    is reachable; grouped, referenced security groups decide what is
+    authorised. Flow Logs and NACLs are worthwhile additions on top of a design
+    that is already right.
+  reference:
+    - label: "Security best practices for your VPC"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-best-practices.html"
+  variants: 2
+
+- id: net1-igw-attach-24
+  type: mcq
+  module: networking-1
+  domain: resilient
+  concepts: [igw, vpc, route-table]
+  difficulty: easy
+  stem: >
+    How many internet gateways does a highly available VPC spanning three
+    Availability Zones need?
+  options:
+    - id: a
+      text: "One — an internet gateway attaches to the VPC and is redundant by design"
+      correct: true
+      why: >
+        An internet gateway is a horizontally scaled, Regionally redundant VPC
+        attachment with no bandwidth constraint and no AZ affinity. One is all
+        a VPC can have, and all it needs.
+    - id: b
+      text: "Three — one per Availability Zone, like NAT gateways"
+      correct: false
+      why: >
+        A VPC accepts exactly one internet gateway. Attempting a second fails.
+      constraint_flip: >
+        Per-AZ deployment is precisely right for *NAT* gateways, which are
+        subnet-scoped and inherit their zone's fate. Confusing the two is the
+        most common version of this mistake.
+    - id: c
+      text: "One per public subnet"
+      correct: false
+      why: >
+        Gateways do not attach to subnets. Subnets reference the single gateway
+        from their route tables.
+      constraint_flip: >
+        Per-subnet placement is how NAT gateways work — each one lives in a
+        specific public subnet, which is why they multiply and internet
+        gateways do not.
+    - id: d
+      text: "Two — a primary and a standby for failover"
+      correct: false
+      why: >
+        There is no active/standby model. The gateway's redundancy is internal
+        and not something you configure.
+      constraint_flip: >
+        Explicit primary and standby is the right mental model for a
+        self-managed NAT instance pair, where you own the health check and the
+        route table failover script.
+  explanation: >
+    One VPC, one internet gateway, no capacity or availability planning
+    required. NAT gateways are the ones that need per-AZ thinking.
+  reference:
+    - label: "Internet gateways"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html"
+  variants: 3
+
+- id: net1-flow-symptom-25
+  type: scenario
+  module: networking-1
+  domain: performant
+  concepts: [route-table, security-group, nacl]
+  difficulty: hard
+  stem: >
+    Two instances in the same VPC but different subnets cannot reach each other
+    on port 8080. Both route tables contain the local route. The destination's
+    security group allows 8080 from the source's security group. The
+    destination's NACL allows inbound 8080 and outbound 1024-65535. Packets
+    leave the source and never arrive. What is left to check?
+  options:
+    - id: a
+      text: "The source subnet's network ACL outbound rules"
+      correct: true
+      why: >
+        A NACL is applied at each subnet boundary in each direction. Traffic
+        must pass the source subnet's outbound rules before it ever reaches the
+        destination subnet — and only the destination's NACL was checked.
+    - id: b
+      text: "The source instance's security group inbound rules"
+      correct: false
+      why: >
+        Security groups are stateful. An outbound connection needs no inbound
+        rule on the initiating instance.
+      constraint_flip: >
+        The source's inbound rules matter the moment the roles reverse — if the
+        destination later needs to initiate a callback, that connection is
+        evaluated against the source instance's inbound rules.
+    - id: c
+      text: "Whether the two subnets are in different Availability Zones"
+      correct: false
+      why: >
+        Cross-AZ traffic inside a VPC routes normally over the local route. It
+        costs slightly more; it does not fail.
+      constraint_flip: >
+        Zone placement is worth checking when the symptom is latency or an
+        unexpected data transfer charge rather than a hard connectivity failure.
+    - id: d
+      text: "Whether a 0.0.0.0/0 route exists in the source route table"
+      correct: false
+      why: >
+        The destination is inside the VPC CIDR, so the local route matches and
+        the default route is never consulted.
+      constraint_flip: >
+        The default route is the first thing to check when the destination is
+        *outside* the VPC — an external API or a peered range that no specific
+        route covers.
+  explanation: >
+    Every subnet boundary crossed means a NACL evaluation, and a packet between
+    two subnets crosses two. Check four rule sets in order: source NACL
+    outbound, destination NACL inbound, destination security group inbound, and
+    — for the reply — destination NACL outbound.
+  reference:
+    - label: "Network ACLs"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html"
+  variants: 2
+
+- id: net1-cidr-plan-multi-26
+  type: multi
+  module: networking-1
+  domain: resilient
+  concepts: [address-planning, cidr, vpc]
+  difficulty: medium
+  stem: >
+    Select the TWO practices that most reduce the chance of a future
+    connectivity block caused by addressing.
+  options:
+    - id: a
+      text: "Allocate VPC ranges centrally from a documented scheme with gaps left between them"
+      correct: true
+      why: >
+        A central allocation is the only thing that guarantees two VPCs created
+        by different teams in different years will not overlap.
+    - id: b
+      text: "Reserve a distinct range that no AWS VPC will use for the on-premises network"
+      correct: true
+      why: >
+        On-premises collisions are the most common cause of blocked VPN and
+        Direct Connect connectivity, and they are entirely preventable by
+        agreeing the split in advance.
+    - id: c
+      text: "Always use the largest permitted VPC prefix, /16, for every VPC"
+      correct: false
+      why: >
+        Sizing up is good advice in isolation, but making every VPC a /16
+        consumes the private space quickly and makes collisions more likely,
+        not less.
+      constraint_flip: >
+        A blanket /16 is a fine default in a small estate with a handful of
+        VPCs and no on-premises network — there the address space is not
+        contended and the simplicity is worth more than the precision.
+    - id: d
+      text: "Use the 100.64.0.0/10 shared address space for all VPCs to avoid RFC 1918 collisions"
+      correct: false
+      why: >
+        It is permitted, and it collides with carrier-grade NAT ranges used by
+        some ISPs and appliances, trading one class of collision for a subtler
+        one.
+      constraint_flip: >
+        100.64.0.0/10 is a genuinely useful tool for secondary CIDRs on
+        address-hungry EKS clusters, where pod IPs need space that will never be
+        routed outside the VPC.
+    - id: e
+      text: "Rely on secondary CIDR blocks to resolve overlaps after they occur"
+      correct: false
+      why: >
+        Secondary CIDRs add space to a VPC. They do nothing about two VPCs
+        whose ranges already overlap.
+      constraint_flip: >
+        Secondary CIDRs are exactly the right tool for the different problem of
+        a correctly planned VPC that has simply outgrown its primary block.
+  explanation: >
+    Overlapping CIDRs are a hard block on peering, Transit Gateway and VPN.
+    Central allocation and a reserved on-premises range are the two habits that
+    prevent nearly all of it.
+  reference:
+    - label: "VPC CIDR block sizing"
+      url: "https://docs.aws.amazon.com/vpc/latest/userguide/configure-your-vpc.html"
+  variants: 2
+
+- id: net1-bastion-tradeoff-27
+  type: tradeoff
+  module: networking-1
+  domain: secure
+  concepts: [public-subnet, security-group, private-subnet]
+  difficulty: medium
+  priority: operational-effort
+  stem: >
+    Engineers need occasional shell access to instances in private subnets.
+    The team is small, has no dedicated operations staff, and the priority is
+    keeping ongoing operational effort low. Which access design do you choose?
+  options:
+    - id: a
+      text: "Systems Manager Session Manager, with no bastion and no inbound rules at all"
+      correct: true
+      why: >
+        The instance connects outbound to the Systems Manager endpoint, so
+        there is no bastion to patch, no key material to rotate, no inbound
+        rule and no public subnet involvement — and access is IAM-controlled
+        and logged.
+    - id: b
+      text: "A bastion host in a public subnet, restricted to the office IP range"
+      correct: false
+      why: >
+        It works, and it leaves a host to patch, keys to distribute and rotate,
+        and an office range to maintain as people work from elsewhere.
+      constraint_flip: >
+        A bastion is the right answer when you need protocols Session Manager
+        does not carry natively, or when a compliance regime requires a
+        specific, inspectable jump host under your control.
+    - id: c
+      text: "A site-to-site VPN from the office network into the VPC"
+      correct: false
+      why: >
+        Good for sustained access from a fixed location, and heavy setup and
+        ongoing maintenance for occasional shell sessions by a small team.
+      constraint_flip: >
+        A VPN becomes clearly correct when many people need routine access to
+        many private resources — or when on-premises systems, not just people,
+        must reach into the VPC.
+    - id: d
+      text: "Temporarily attach an Elastic IP to an instance when access is needed, then detach it"
+      correct: false
+      why: >
+        Manual, easy to forget, and it makes the instance internet-addressable
+        for as long as someone leaves it attached.
+      constraint_flip: >
+        Temporary public addressing is defensible as a genuine break-glass
+        procedure — an automated, time-boxed, audited path used when the normal
+        access mechanism itself is the thing that is broken.
+  explanation: >
+    With operational effort as the priority, the winning option is the one with
+    no standing infrastructure. Session Manager removes the bastion, the keys
+    and the inbound rule simultaneously; the alternatives all leave something
+    to maintain.
+  reference:
+    - label: "Session Manager"
+      url: "https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html"
+  variants: 2

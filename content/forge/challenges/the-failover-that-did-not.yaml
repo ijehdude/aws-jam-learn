@@ -1,0 +1,245 @@
+id: the-failover-that-did-not
+title: "The failover that did not"
+domain: resilient
+difficulty: medium
+brief: >
+  At 02:14 an availability zone degrades. Your Multi-AZ RDS instance fails over
+  in ninety seconds, exactly as designed. The application stays down for
+  fifty-one minutes. The database team's position is that the database did its
+  job. They are right, which makes the question more interesting.
+timeLimitSeconds: 1200
+concepts: [multi-az, read-replica, availability-zone, auto-scaling, health-check, target-group, dns-resolution]
+modules: [databases, monitoring-scaling, networking-1]
+
+tasks:
+  - id: why-still-down
+    prompt: >
+      The database was reachable at 02:15:44. The application recovered at
+      03:05. What is the most likely reason?
+    points: 10
+    options:
+      - id: a
+        text: "The application held cached DNS for the RDS endpoint past the failover, and its connection pool did not recycle"
+        correct: true
+        why: >
+          Multi-AZ failover is a DNS change: the endpoint name is repointed at
+          the standby. A JVM or a driver caching that resolution, plus a pool
+          holding sockets to a host that is gone, produces exactly this — the
+          database is fine and the application cannot see it.
+      - id: b
+        text: "The standby was still catching up on replication lag"
+        correct: false
+        why: >
+          Multi-AZ replication is synchronous. The standby is byte-identical at
+          the moment of promotion, which is why failover is measured in
+          seconds.
+        constraint_flip: >
+          This is the right diagnosis for a *read replica* promotion, which is
+          asynchronous and can lose the tail of the write stream.
+      - id: c
+        text: "The subnet group had no subnet in the surviving AZ"
+        correct: false
+        why: >
+          Then the failover could not have completed at all, and it did — in
+          ninety seconds.
+        constraint_flip: >
+          It is the correct root cause when a failover never happens or hangs
+          — a subnet group that lost an AZ is a real and quiet
+          misconfiguration.
+      - id: d
+        text: "The security group only allowed the primary's private IP"
+        correct: false
+        why: >
+          Security groups are attached to the instance and follow the endpoint;
+          rules written against an IP that specific would have broken long
+          before this night.
+        constraint_flip: >
+          If the rule had been written against a hardcoded IP in a NACL rather
+          than a security group, this becomes very plausible — NACLs are
+          subnet-scoped and do not follow anything.
+    hints:
+      - text: >
+          Ask what physically changes during a Multi-AZ failover. It is not the
+          endpoint name.
+      - text: >
+          Fifty-one minutes is suspiciously close to a default TTL plus a pool
+          idle timeout.
+    debrief: >
+      Multi-AZ moves the name, not the address. Anything that caches the
+      address — a resolver, a driver, a connection pool — extends your outage
+      past the database's recovery.
+
+  - id: the-fix
+    prompt: >
+      What do you change so the application recovers with the database?
+    points: 15
+    options:
+      - id: a
+        text: "Set the JVM/driver DNS TTL to seconds, add connection validation on borrow, and cap connection lifetime"
+        correct: true
+        why: >
+          Three small settings that together guarantee the application notices.
+          Short TTL means it re-resolves, validation means a dead socket is
+          discarded rather than handed to a request, and a lifetime cap means
+          no connection outlives a failover.
+      - id: b
+        text: "Move to Aurora, whose failover is faster"
+        correct: false
+        why: >
+          Aurora fails over faster and the application would still be holding a
+          stale resolution and dead sockets. You would have shortened ninety
+          seconds and left fifty minutes alone.
+        constraint_flip: >
+          Aurora is the right move when the failover time *itself* is the
+          binding constraint — sub-30-second RTO with the client already
+          behaving correctly.
+      - id: c
+        text: "Add a read replica in the third AZ and route reads to it"
+        correct: false
+        why: >
+          It improves read scaling and adds another endpoint to cache
+          incorrectly. The write path, which was the outage, is untouched.
+        constraint_flip: >
+          The right answer if the incident had been read saturation rather than
+          a failover — replicas are a throughput tool.
+      - id: d
+        text: "Put the database behind a Network Load Balancer with a static IP"
+        correct: false
+        why: >
+          RDS does not register with an NLB, and freezing the address is
+          exactly the wrong direction — the address is supposed to change.
+        constraint_flip: >
+          Fronting a self-managed database on EC2 with an NLB is a legitimate
+          pattern, precisely because there is no managed endpoint to move.
+    hints:
+      - text: >
+          The database recovered in 90 seconds. Fix the thing that took the
+          other 49 minutes.
+    debrief: >
+      Resilience is a property of the client as much as the server. A managed
+      failover only helps a caller that is willing to notice it.
+
+  - id: the-untested-half
+    prompt: >
+      The change is deployed. How do you establish that it works, before the
+      next AZ event does it for you?
+    points: 15
+    options:
+      - id: a
+        text: "Trigger a failover deliberately in a non-production environment with production-like client configuration, and measure application recovery"
+        correct: true
+        why: >
+          RDS exposes reboot-with-failover for exactly this. The only
+          meaningful measurement is end-to-end application recovery, and the
+          only way to get it is to cause the event.
+      - id: b
+        text: "Review the driver configuration and confirm the TTL setting is present"
+        correct: false
+        why: >
+          It confirms the setting is written down. It does not confirm the
+          setting is effective — several drivers ignore it depending on the
+          security manager and the pool in front of them.
+        constraint_flip: >
+          Config review is the right check for something you genuinely cannot
+          exercise — a cross-region promotion whose test would cost a day.
+      - id: c
+        text: "Wait for the next maintenance window, which performs a failover anyway"
+        correct: false
+        why: >
+          It defers the test to an unscheduled moment and gives you no control
+          over what is watching when it happens.
+        constraint_flip: >
+          Piggybacking on a maintenance window is reasonable when the test is
+          low-value and the window is already staffed and monitored.
+      - id: d
+        text: "Load-test the application against the standby endpoint"
+        correct: false
+        why: >
+          There is no standby endpoint to test against — Multi-AZ exposes one
+          name — and load is not the variable that failed.
+        constraint_flip: >
+          Testing directly against a reader endpoint is exactly right for an
+          Aurora cluster, where the reader endpoint is real and separately
+          addressable.
+    hints:
+      - text: >
+          An untested recovery is an assumption. What turns it into a
+          capability?
+    debrief: >
+      Cause the failure on your own schedule. The number that matters is
+      application recovery, not database recovery, and only a real failover
+      produces it.
+
+  - id: the-write-up
+    prompt: >
+      You are writing the incident review. Which framing produces the most
+      useful follow-up actions?
+    points: 10
+    options:
+      - id: a
+        text: "The RTO we published was for the database; the RTO the business experiences is the application's. We measured the wrong thing."
+        correct: true
+        why: >
+          It names the real defect — a recovery objective defined against a
+          component rather than against the service — which generalises to
+          every other dependency in the system.
+      - id: b
+        text: "The database team's failover configuration was correct; the application team's connection handling was not."
+        correct: false
+        why: >
+          It is accurate and it stops at the boundary between two teams, which
+          is precisely where the defect lived. Reviews that assign a component
+          rarely fix a seam.
+        constraint_flip: >
+          Attribution to a component is the right frame when the failure really
+          was contained in one — a bug in one service, fixed in one place.
+      - id: c
+        text: "A single AZ failure should not affect us; we need to be multi-Region."
+        correct: false
+        why: >
+          It escalates a client-configuration defect into a
+          multi-million-dollar programme that would have had the identical
+          outage, because the client would still have cached the endpoint.
+        constraint_flip: >
+          Multi-Region is the right conclusion when the incident was a genuine
+          regional impairment, or when the RTO cannot be met within one region
+          at any price.
+      - id: d
+        text: "We need better alerting; nobody knew the application was down for eleven minutes."
+        correct: false
+        why: >
+          A real secondary finding that leaves the primary one unexamined. Even
+          with instant alerting, the outage was fifty-one minutes.
+        constraint_flip: >
+          If detection had been the dominant term — an hour to notice, minutes
+          to fix — this is exactly the finding to lead with.
+    hints:
+      - text: >
+          Which sentence, if believed, would change how you design every other
+          dependency?
+    debrief: >
+      Recovery objectives belong to services, not to components. A database
+      that recovers in ninety seconds inside an application that recovers in
+      fifty-one minutes has a fifty-one-minute RTO.
+
+reference:
+  summary: >
+    A textbook-perfect Multi-AZ failover with a fifty-one-minute outage. The
+    database moved a DNS name; the client never looked again. Fix the client,
+    test by causing the failover, and redefine the objective at the service
+    level.
+  decisions:
+    - label: "Root cause"
+      choice: "Cached DNS plus a connection pool holding sockets to the old host"
+    - label: "The fix"
+      choice: "Short driver TTL, validation on borrow, capped connection lifetime"
+    - label: "Verification"
+      choice: "Deliberate reboot-with-failover, measured end to end"
+    - label: "The finding"
+      choice: "RTO was defined for a component, not for the service"
+
+reference_links:
+  - label: "Multi-AZ deployments for Amazon RDS"
+    url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html"
+  - label: "Setting the JVM TTL for DNS name lookups"
+    url: "https://docs.aws.amazon.com/sdk-for-java/latest/developer-guide/jvm-ttl-dns.html"

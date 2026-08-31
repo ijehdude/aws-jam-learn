@@ -1,0 +1,255 @@
+id: a-cache-hit-rate-of-nine-percent
+title: "A cache hit rate of nine percent"
+domain: performant
+difficulty: medium
+brief: >
+  You put CloudFront in front of a product catalogue eight weeks ago. Origin
+  load is unchanged, the bill went up, and the cache hit rate is nine percent.
+  Someone has suggested removing CloudFront. Before that happens, work out what
+  is defeating the cache.
+timeLimitSeconds: 1200
+concepts: [cloudfront, cache-key, cache-behaviour, oac, edge-location, s3-storage-class]
+modules: [edge, storage]
+
+tasks:
+  - id: the-key
+    prompt: >
+      Here is the cache policy on the default behaviour. What is destroying the
+      hit rate?
+    artifact:
+      label: "Cache policy"
+      lang: json
+      content: |
+        {
+          "ParametersInCacheKeyAndForwardedToOrigin": {
+            "HeadersConfig": { "HeaderBehavior": "allViewer" },
+            "CookiesConfig": { "CookieBehavior": "all" },
+            "QueryStringsConfig": { "QueryStringBehavior": "all" }
+          },
+          "DefaultTTL": 86400
+        }
+    points: 15
+    options:
+      - id: a
+        text: "Everything is in the cache key — every header, every cookie, every query string — so each viewer's request is effectively unique"
+        correct: true
+        why: >
+          The cache key is the identity of a cached object. Including all
+          viewer headers means User-Agent alone fragments the cache across
+          thousands of variants; including all cookies means a session cookie
+          gives every visitor their own private copy. The TTL never gets a
+          chance to matter.
+      - id: b
+        text: "The default TTL of one day is too long, so objects are evicted before they can be reused"
+        correct: false
+        why: >
+          A long TTL improves hit rates; it does not cause evictions. Eviction
+          is driven by cache pressure and low popularity, which is itself a
+          consequence of fragmentation.
+        constraint_flip: >
+          A TTL that is too long is a genuine problem for correctness — stale
+          prices, stale stock — which is an accuracy failure rather than a
+          performance one.
+      - id: c
+        text: "There is no origin access control, so requests bypass the cache and hit the bucket directly"
+        correct: false
+        why: >
+          OAC governs who may read the origin. It does not route traffic around
+          the distribution, and its absence does not affect the hit rate.
+        constraint_flip: >
+          Missing OAC is a real and separate finding — it means the bucket is
+          reachable without going through CloudFront at all, which is a
+          security and a billing problem.
+      - id: d
+        text: "The catalogue objects are too large to cache at the edge"
+        correct: false
+        why: >
+          CloudFront caches large objects routinely; size affects transfer
+          time, not eligibility.
+        constraint_flip: >
+          Size does become the issue for very large media, where the right
+          answer is range requests and origin shield rather than a policy
+          change.
+    hints:
+      - text: >
+          The hit rate is the probability that two requests produce the same
+          cache key. Read the policy with that in mind.
+      - text: >
+          How many distinct values does User-Agent take across your visitors?
+    debrief: >
+      Every dimension you add to the cache key multiplies the number of objects
+      and divides the hit rate. Forward only what changes the response.
+
+  - id: the-policy
+    prompt: >
+      What does the cache policy for catalogue pages look like instead?
+    points: 15
+    options:
+      - id: a
+        text: "No cookies, no headers beyond those that genuinely vary the response, and only the query strings that select content — page, sort, and locale"
+        correct: true
+        why: >
+          The cache key should contain exactly the inputs the origin uses to
+          produce the response and nothing else. For a catalogue that is the
+          content selectors, so two visitors asking for the same page share one
+          cached object.
+      - id: b
+        text: "No cookies, no headers, no query strings at all"
+        correct: false
+        why: >
+          It maximises the hit rate by returning the wrong page — the query
+          strings that select which page you asked for genuinely change the
+          response.
+        constraint_flip: >
+          This is exactly right for a static asset served from a
+          content-hashed path, where the URL alone determines the bytes.
+      - id: c
+        text: "Keep all headers but drop cookies, since cookies are the larger source of variation"
+        correct: false
+        why: >
+          It halves the problem and leaves User-Agent and Accept-Encoding
+          variants fragmenting the cache. Half a fix produces a hit rate nobody
+          is happy with either.
+        constraint_flip: >
+          Forwarding a small allowlist of headers is right when the origin
+          truly varies on them — CloudFront-Viewer-Country for a geo-specific
+          catalogue, for example.
+      - id: d
+        text: "Set a separate behaviour for every product category with its own policy"
+        correct: false
+        why: >
+          It multiplies configuration without changing the key, so each
+          behaviour has the same nine percent hit rate.
+        constraint_flip: >
+          Multiple behaviours are the right structure when paths genuinely
+          differ in cacheability — /static/* immutable for a year, /api/*
+          uncached — which is the next task.
+    hints:
+      - text: >
+          Ask, for each dimension: does the origin actually produce different
+          bytes when this changes?
+    debrief: >
+      Build the cache key from the origin's real inputs. Anything else is
+      fragmentation dressed as correctness.
+
+  - id: the-uncacheable
+    prompt: >
+      A tenth of the traffic is /api/cart, which is genuinely per-user and must
+      never be cached. What do you do with it?
+    points: 10
+    options:
+      - id: a
+        text: "Give it its own cache behaviour with caching disabled, and keep it on the distribution for the TLS termination and the shorter path to the origin"
+        correct: true
+        why: >
+          Uncacheable traffic still benefits from CloudFront: the connection
+          terminates at the edge and travels to the origin over the AWS
+          backbone, which measurably improves latency on dynamic requests. What
+          it must not do is share a cacheable behaviour.
+      - id: b
+        text: "Route it around CloudFront directly to the load balancer"
+        correct: false
+        why: >
+          It gives up the edge TLS termination and the backbone path for no
+          benefit, and it exposes a second public endpoint to secure and
+          monitor.
+        constraint_flip: >
+          Bypassing the CDN is right for a long-lived streaming connection or a
+          protocol CloudFront does not handle well — a raw TCP service, say.
+      - id: c
+        text: "Cache it with a five-second TTL, since the cart rarely changes"
+        correct: false
+        why: >
+          A five-second window is long enough for a shopper to add an item and
+          not see it, and long enough for a shared cache key to serve one
+          customer's cart to another.
+        constraint_flip: >
+          Micro-TTL caching is a strong technique for per-user data that is
+          expensive and idempotent — a personalised recommendation block, where
+          being five seconds stale is harmless.
+      - id: d
+        text: "Cache it with the session cookie in the cache key"
+        correct: false
+        why: >
+          It is correct in the sense that no cart leaks and it produces one
+          cache entry per session — a cache with a hit rate near zero and real
+          storage cost.
+        constraint_flip: >
+          Keying on a cookie is right for a small set of values — a currency or
+          a locale cookie with five possibilities — where the cardinality is
+          bounded.
+    hints:
+      - text: >
+          CloudFront does two things. Caching is only one of them.
+    debrief: >
+      Split cacheable from uncacheable at the behaviour level. Dynamic traffic
+      still wants the edge; it just does not want the cache.
+
+  - id: measure-it
+    prompt: >
+      You have made the change. Which measurement tells you it worked?
+    points: 10
+    options:
+      - id: a
+        text: "Cache hit rate per behaviour, plus origin request count — the second one is what the bill and the origin actually feel"
+        correct: true
+        why: >
+          Hit rate is the ratio and origin requests are the absolute number.
+          Watching both stops you celebrating a hit-rate improvement that came
+          from a traffic drop, and it is the origin count that converts to
+          money and load.
+      - id: b
+        text: "Overall cache hit rate across the distribution"
+        correct: false
+        why: >
+          A single blended number mixes the uncacheable behaviour, which will
+          always miss, into the cacheable one, and hides which of the two moved.
+        constraint_flip: >
+          The blended figure is a fine executive summary once the per-behaviour
+          numbers are healthy and you just want a trend line.
+      - id: c
+        text: "p95 latency at the viewer"
+        correct: false
+        why: >
+          It will improve, and it moves for many reasons — origin health,
+          client networks, payload changes — so it cannot confirm the cause.
+        constraint_flip: >
+          Viewer latency is the right primary metric when the goal was stated
+          as user-perceived speed rather than origin offload.
+      - id: d
+        text: "CloudFront data transfer out"
+        correct: false
+        why: >
+          Data transfer out barely changes when caching improves — the same
+          bytes reach viewers. What changes is where they came from.
+        constraint_flip: >
+          Data transfer out *to origin* is a good proxy for offload, and is
+          worth watching alongside the origin request count.
+    hints:
+      - text: >
+          One number is a ratio and one is a count. You want both, and one of
+          them per behaviour.
+    debrief: >
+      Measure hit rate per behaviour and origin requests in absolute terms. The
+      ratio tells you the cache is working; the count tells you it mattered.
+
+reference:
+  summary: >
+    The cache key contained every header, cookie and query string, so no two
+    requests matched. Narrow the key to the origin's real inputs, split
+    uncacheable paths into their own behaviour, and measure per behaviour.
+  decisions:
+    - label: "Diagnosis"
+      choice: "Cache key includes all headers, cookies and query strings — every request unique"
+    - label: "Cache policy"
+      choice: "Only the query strings that select content; no cookies; headers only where the origin varies"
+    - label: "Dynamic paths"
+      choice: "Separate behaviour with caching disabled, kept on the distribution for edge TLS and backbone"
+    - label: "Measurement"
+      choice: "Hit rate per behaviour plus absolute origin request count"
+
+reference_links:
+  - label: "Control the cache key"
+    url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html"
+  - label: "Cache behaviour settings"
+    url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/distribution-web-values-specify.html"

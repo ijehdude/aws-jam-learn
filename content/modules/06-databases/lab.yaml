@@ -1,0 +1,254 @@
+module: databases
+title: "Add a database layer to your VPC"
+intro: >
+  You built the network in module 3. Now you put a real tier structure inside
+  it — load balancer, application, database — and make the availability and
+  authorisation decisions that turn a diagram into something that survives a
+  zone failure. The canvas validates the same things a reviewer would.
+estimatedMinutes: 25
+
+steps:
+  - id: brief
+    kind: instruction
+    title: The brief
+    body: >
+      The checkout service needs a database. It must survive an Availability
+      Zone failure without manual intervention. The reporting dashboard is
+      currently slowing checkout down. Nothing except the load balancer should
+      be reachable from the internet, and the database should be reachable only
+      from the application tier.
+    expected: >
+      Three separate decisions hiding in one paragraph: Multi-AZ for the zone
+      failure, a read replica for the reporting load, and a security group
+      chain for the reachability rules. Each addresses one clause.
+
+  - id: which-mechanism
+    kind: choice
+    title: Two problems, two mechanisms
+    body: >
+      "Survive a zone failure without manual intervention" and "reporting is
+      slowing checkout down" are different problems. Which pair of mechanisms
+      addresses them?
+    options:
+      - id: a
+        text: "Multi-AZ for the zone failure, a read replica for the reporting load"
+        correct: true
+        correction: >
+          Right, and keeping them separate is the whole point. Multi-AZ gives an
+          automatic failover in 60 to 120 seconds with the endpoint unchanged;
+          the standby serves no traffic and does nothing for load. A read
+          replica has its own endpoint and takes reporting off the writer;
+          it does not fail over on its own.
+      - id: b
+        text: "Multi-AZ for both — the standby can serve read traffic"
+        correct: false
+        correction: >
+          The standby serves nothing. You cannot query it. This is the single
+          most common confusion in this module, and it costs teams a database
+          instance that changes no graph.
+      - id: c
+        text: "Two read replicas — one for reporting, one promoted on failure"
+        correct: false
+        correction: >
+          Promotion of a read replica is manual, which fails the "without
+          manual intervention" requirement. It is also slower and can lose
+          recent writes, because replication is asynchronous.
+      - id: d
+        text: "A larger instance for the load, and snapshots for the zone failure"
+        correct: false
+        correction: >
+          A restore from snapshot means you were already down for as long as
+          the restore takes. Snapshots are a recovery mechanism, not an
+          availability one.
+
+  - id: build-tiers
+    kind: build
+    title: Build the tier structure
+    body: >
+      Place the load balancer, application and database tiers across two zones,
+      put them in the right subnets, and chain the security groups by reference.
+      The validator checks zone redundancy, public and private placement, and
+      whether each tier authorises the one in front of it rather than an address
+      range.
+    canvas: tier-builder
+    target:
+      azs: [eu-west-1a, eu-west-1b]
+      tiers:
+        alb:
+          minAzs: 2
+          placement: public
+          publicPort: 443
+        app:
+          minAzs: 2
+          placement: private
+          port: 8080
+        data:
+          placement: private
+          port: 5432
+          requireStandby: true
+
+  - id: inspect-replica-lag
+    kind: inspect
+    title: Users cannot see their own changes
+    body: >
+      After routing all reads to the replica, users report that updating a
+      profile appears to do nothing — the change is missing on reload, then
+      present a few seconds later. Here is the replica's status.
+    artifact:
+      lang: json
+      content: |
+        {
+          "DBInstanceIdentifier": "checkout-replica-1",
+          "StatusInfos": [
+            { "StatusType": "read replication", "Status": "replicating", "Normal": true }
+          ],
+          "ReplicaLagSeconds": { "Average": 2.4, "Maximum": 11.8 },
+          "ReadIops": 4120,
+          "WriteIops": 0
+        }
+    question: What is happening, and what is the fix?
+    options:
+      - id: a
+        text: "The read after the write hits the replica before replication catches up — send read-your-own-writes to the primary"
+        correct: true
+        correction: >
+          Exactly. Replication is asynchronous, so a read immediately after a
+          write can reach a replica that has not applied it yet. The replica is
+          healthy — that is the confusing part. Route a user's own reads to the
+          writer for a short window after they write, and send only lag-tolerant
+          traffic, such as reporting, to replicas.
+      - id: b
+        text: "The replica is broken and should be recreated"
+        correct: false
+        correction: >
+          The status says replicating and normal, with an average lag under
+          three seconds. It is working exactly as designed; the design is the
+          problem.
+      - id: c
+        text: "The write is failing and succeeding on a later retry"
+        correct: false
+        correction: >
+          A failing write would not resolve into correct data seconds later
+          without another write. And WriteIops on the replica is zero, which is
+          expected — replicas do not take writes.
+      - id: d
+        text: "The replica needs to be promoted to a primary"
+        correct: false
+        correction: >
+          Promotion would give you two writers and a split-brain problem. The
+          replica is doing its job; the routing decision is what needs changing.
+
+  - id: sg-chain
+    kind: choice
+    title: The database's inbound rule
+    body: >
+      The application tier will spread to a third zone next quarter and scales
+      between 4 and 40 instances. How do you write the database security
+      group's inbound rule so it never needs editing?
+    options:
+      - id: a
+        text: "Allow TCP 5432 with the application tier's security group as the source"
+        correct: true
+        correction: >
+          Right. The rule now states "the app tier may reach the database on
+          5432" — a statement about membership rather than address space. The
+          third zone, and every scale-out after it, needs no rule change.
+      - id: b
+        text: "Allow TCP 5432 from the CIDR blocks of the application subnets"
+        correct: false
+        correction: >
+          It stops covering the new subnet the moment the third zone lands, and
+          it authorises anything else that happens to be in those ranges — not
+          just the application tier.
+      - id: c
+        text: "Allow TCP 5432 from the VPC CIDR"
+        correct: false
+        correction: >
+          That authorises every instance in the VPC including the public tier.
+          It is the lateral movement path an attacker looks for after
+          compromising the front door.
+      - id: d
+        text: "Allow all traffic from the application tier's security group"
+        correct: false
+        correction: >
+          Referencing the right group, on every port. If the app tier is
+          compromised, the database is reachable on every service it happens to
+          be running. Name the port.
+
+  - id: takeaway
+    kind: takeaway
+    title: What you built
+    body: >
+      A load balancer in two public subnets, an application tier in two private
+      subnets, and a database with a synchronous standby in the second zone and
+      a replica carrying the reporting load. Security groups that name each
+      other. Below is the template — note that Multi-AZ and the replica are
+      separate resources solving separate problems.
+    snippet:
+      lang: yaml
+      filename: checkout-data-tier.yaml
+      content: |
+        AWSTemplateFormatVersion: '2010-09-09'
+        Description: Checkout data tier — Multi-AZ for availability, replica for reads.
+
+        Resources:
+          # The database lives in its own subnet group, in private subnets
+          # that have no route to the internet at all.
+          DbSubnetGroup:
+            Type: AWS::RDS::DBSubnetGroup
+            Properties:
+              DBSubnetGroupDescription: Data tier, private, two AZs
+              SubnetIds: [!Ref DataSubnetA, !Ref DataSubnetB]
+
+          # Multi-AZ: a synchronous standby in the other zone. Serves no
+          # traffic. Buys automatic failover, not performance.
+          Primary:
+            Type: AWS::RDS::DBInstance
+            Properties:
+              Engine: postgres
+              DBInstanceClass: db.r7g.xlarge
+              MultiAZ: true
+              DBSubnetGroupName: !Ref DbSubnetGroup
+              VPCSecurityGroups: [!Ref DbSecurityGroup]
+              StorageEncrypted: true
+              BackupRetentionPeriod: 14
+              DeletionProtection: true
+              EnablePerformanceInsights: true
+
+          # A read replica: its own endpoint, asynchronous, for reporting.
+          # NOT a failover target — promotion is manual.
+          ReportingReplica:
+            Type: AWS::RDS::DBInstance
+            Properties:
+              SourceDBInstanceIdentifier: !Ref Primary
+              DBInstanceClass: db.r7g.large
+              AvailabilityZone: !Select [1, !GetAZs '']
+
+          # The chain: only the app tier reaches the database, on one port.
+          # Referencing the group means this rule survives every scale-out.
+          DbSecurityGroup:
+            Type: AWS::EC2::SecurityGroup
+            Properties:
+              GroupDescription: Data tier
+              VpcId: !Ref Vpc
+              SecurityGroupIngress:
+                - IpProtocol: tcp
+                  FromPort: 5432
+                  ToPort: 5432
+                  SourceSecurityGroupId: !Ref AppSecurityGroup
+
+          # Alarm on lag: a replica minutes behind is serving data
+          # nobody should be making decisions from.
+          ReplicaLagAlarm:
+            Type: AWS::CloudWatch::Alarm
+            Properties:
+              MetricName: ReplicaLag
+              Namespace: AWS/RDS
+              Statistic: Maximum
+              Period: 60
+              EvaluationPeriods: 3
+              Threshold: 30
+              ComparisonOperator: GreaterThanThreshold
+              Dimensions:
+                - Name: DBInstanceIdentifier
+                  Value: !Ref ReportingReplica

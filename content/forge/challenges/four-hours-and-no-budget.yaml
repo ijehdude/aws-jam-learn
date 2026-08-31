@@ -1,0 +1,248 @@
+id: four-hours-and-no-budget
+title: "Four hours and no budget"
+domain: resilient
+difficulty: medium
+brief: >
+  The regulator has asked what happens if your Region becomes unavailable. The
+  business has agreed to a four-hour recovery time and one hour of acceptable
+  data loss. Finance has agreed to roughly fifteen percent of current
+  infrastructure spend for disaster recovery, and not a penny more. You have a
+  Multi-AZ database, an Auto Scaling group, and a runbook last edited in 2023.
+timeLimitSeconds: 1500
+concepts: [rpo-rto, dr-strategy, pilot-light, warm-standby, cross-region-backup, aws-backup, failover-testing, cloudformation]
+modules: [backup-recovery, automation, databases]
+
+tasks:
+  - id: the-strategy
+    prompt: >
+      RTO four hours, RPO one hour, budget fifteen percent. Which of the four
+      strategies?
+    points: 10
+    options:
+      - id: a
+        text: "Pilot light — data replicating continuously to the second Region, compute defined as code but not running"
+        correct: true
+        why: >
+          It satisfies the two numbers by two different mechanisms.
+          Cross-Region replication gives an RPO of minutes, well inside the
+          hour. Launching a defined stack fits comfortably inside four hours.
+          The recurring cost is storage and a replica, not a second
+          environment.
+      - id: b
+        text: "Warm standby — a scaled-down copy running continuously"
+        correct: false
+        why: >
+          It meets both objectives with room to spare and costs far more than
+          fifteen percent, because you are paying for running compute in two
+          Regions.
+        constraint_flip: >
+          It becomes the right answer as soon as the RTO drops below roughly
+          thirty minutes, or when the recovery path must be continuously
+          exercised to be trusted.
+      - id: c
+        text: "Backup and restore — hourly snapshots copied cross-Region"
+        correct: false
+        why: >
+          The RPO is achievable; the RTO is the problem. Restoring a database
+          of any size from snapshot, then building the network and compute
+          around it, does not reliably fit in four hours.
+        constraint_flip: >
+          Entirely correct if the RTO were twenty-four hours — it is the
+          cheapest strategy and the right default for anything not
+          business-critical.
+      - id: d
+        text: "Multi-site active/active"
+        correct: false
+        why: >
+          It gives a near-zero RTO at roughly double the infrastructure cost,
+          which is six times the agreed budget, and it imposes data-consistency
+          design work nobody has asked for.
+        constraint_flip: >
+          The right answer when the RTO is effectively zero and the business
+          has priced the downtime high enough to justify it — payments,
+          trading, emergency services.
+    hints:
+      - text: >
+          Two numbers and a budget. Find the strategy where each number is met
+          by a different mechanism.
+    debrief: >
+      Strategy follows from RPO, RTO and money, in that order. Pilot light is
+      the answer whenever data must be current but compute can wait.
+
+  - id: the-data
+    prompt: >
+      How does the database get to the second Region under this strategy?
+    points: 15
+    options:
+      - id: a
+        text: "A cross-Region read replica, promoted during failover"
+        correct: true
+        why: >
+          Continuous asynchronous replication gives a replication lag measured
+          in seconds — far inside the one-hour RPO — and promotion is a single
+          operation that fits the RTO. It costs one instance, not one
+          environment.
+      - id: b
+        text: "Automated snapshots copied to the second Region every hour"
+        correct: false
+        why: >
+          It exactly meets the RPO on paper and leaves you restoring from a
+          snapshot during the incident, which is the slow half of
+          backup-and-restore reappearing inside your pilot light.
+        constraint_flip: >
+          Snapshot copy is the correct mechanism when the RPO is measured in
+          hours and cost matters more than recovery speed — and it is a
+          sensible *addition* here for corruption recovery, which a replica
+          faithfully reproduces.
+      - id: c
+        text: "A second Multi-AZ instance kept in sync by application dual-writes"
+        correct: false
+        why: >
+          Dual-writes make the application responsible for consistency across a
+          Region boundary, with no transaction to fall back on. The failure
+          modes are subtle and they surface during the incident.
+        constraint_flip: >
+          Application-level replication is sometimes unavoidable for a data
+          store with no native cross-Region option — and then it needs an
+          outbox and idempotent consumers, not naive dual-writes.
+      - id: d
+        text: "AWS Backup with cross-Region copy on a daily schedule"
+        correct: false
+        why: >
+          A daily copy is a twenty-four-hour RPO, twenty-four times the agreed
+          tolerance.
+        constraint_flip: >
+          Exactly the right control for the retention and ransomware story —
+          run it alongside the replica, with vault lock, because a replica
+          replicates corruption too.
+    hints:
+      - text: >
+          The RPO is one hour. Which mechanism gives you seconds, and which
+          gives you exactly one hour at best?
+      - text: >
+          Consider what still needs doing during the incident under each
+          option.
+    debrief: >
+      Continuous replication for the RPO, snapshots for corruption and
+      retention. They answer different questions and a serious design has both.
+
+  - id: the-compute
+    prompt: >
+      Compute is "defined but not running". What makes that claim true rather
+      than aspirational?
+    points: 15
+    options:
+      - id: a
+        text: "A CloudFormation stack deployed regularly to the DR Region and torn down, with AMIs copied there and quotas raised in advance"
+        correct: true
+        why: >
+          Three things fail on the day: the template no longer works, the AMI
+          does not exist in that Region, and the service quota is too low to
+          launch what you need. Deploying periodically proves the first two;
+          asking for quota in advance settles the third.
+      - id: b
+        text: "A CloudFormation template stored in the repository and reviewed quarterly"
+        correct: false
+        why: >
+          A reviewed template is a document. Templates rot against changing
+          resource requirements, AMI ids and quotas, and the review will not
+          catch it.
+        constraint_flip: >
+          Review is the right cadence for the parts you truly cannot exercise —
+          a documented manual step for a third-party DNS provider, say.
+      - id: c
+        text: "An Auto Scaling group in the DR Region with desired capacity zero"
+        correct: false
+        why: >
+          It is a good component and it is not the whole claim: it proves the
+          ASG exists, not that the AMI, the launch template, the network, the
+          quotas and the deployment pipeline all work there.
+        constraint_flip: >
+          Desired-capacity-zero is exactly the right implementation detail
+          *within* a warm standby, where the surrounding stack is already
+          continuously present.
+      - id: d
+        text: "Documented manual runbook steps, tested by walking through them on a whiteboard"
+        correct: false
+        why: >
+          This is the runbook that was last edited in 2023 wearing a different
+          hat. A walkthrough cannot discover that an AMI id is stale.
+        constraint_flip: >
+          Tabletop exercises are genuinely valuable for the decision-making
+          half — who declares a disaster, who tells the regulator — where the
+          answer is human rather than technical.
+    hints:
+      - text: >
+          List everything that must exist in the second Region for a launch to
+          succeed. Then ask how you would know each one is true today.
+    debrief: >
+      "Defined as code" is only worth what its last successful execution proved.
+      Deploy it on a schedule, or you have a document.
+
+  - id: the-proof
+    prompt: >
+      The regulator will ask for evidence. What do you show them?
+    points: 15
+    options:
+      - id: a
+        text: "A dated failover test record: replica promoted, stack deployed, application serving traffic, with measured RTO and observed RPO"
+        correct: true
+        why: >
+          It is the only artefact that demonstrates capability rather than
+          intent, and the measured numbers let you show the objectives were
+          met, not merely defined.
+      - id: b
+        text: "The architecture diagram and the runbook, signed by the CTO"
+        correct: false
+        why: >
+          A signature attests that someone read a plan. Every failed DR
+          programme has one.
+        constraint_flip: >
+          Sign-off is the right evidence for the *decision* — that the business
+          accepted a four-hour RTO — which is genuinely a governance artefact.
+      - id: c
+        text: "CloudWatch metrics showing replication lag consistently under one minute"
+        correct: false
+        why: >
+          It evidences the RPO and says nothing about the RTO, which is the
+          half that involves people, quotas and templates.
+        constraint_flip: >
+          It is the right continuous evidence *between* tests — the ongoing
+          monitor that tells you the RPO half is still healthy today.
+      - id: d
+        text: "AWS Backup vault reports showing every backup completed successfully"
+        correct: false
+        why: >
+          Successful backups prove data was copied. Nothing there proves it can
+          be restored into a working service in four hours.
+        constraint_flip: >
+          Vault reports are the correct evidence for a retention obligation —
+          "we hold seven years of records" is a backup question, not a DR one.
+    hints:
+      - text: >
+          The difference between a plan and a capability is a date and a
+          measurement.
+    debrief: >
+      An untested restore is an assumption. The only DR evidence worth
+      presenting is a dated test with two measured numbers.
+
+reference:
+  summary: >
+    Pilot light: continuous data replication, compute defined as code and
+    exercised on a schedule, with a dated failover test producing the two
+    numbers the regulator will ask for.
+  decisions:
+    - label: "Strategy"
+      choice: "Pilot light — RPO met by replication, RTO met by deployment, cost met by not running compute"
+    - label: "Data replication"
+      choice: "Cross-Region read replica, promoted on failover; snapshots retained separately for corruption"
+    - label: "Compute readiness"
+      choice: "CloudFormation deployed regularly to the DR Region, AMIs copied, quotas raised in advance"
+    - label: "Evidence"
+      choice: "A dated end-to-end failover test with measured RTO and observed RPO"
+
+reference_links:
+  - label: "Disaster recovery options in the cloud"
+    url: "https://docs.aws.amazon.com/whitepapers/latest/disaster-recovery-workloads-on-aws/disaster-recovery-options-in-the-cloud.html"
+  - label: "Cross-Region read replicas for Amazon RDS"
+    url: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ReadRepl.XRgn.html"

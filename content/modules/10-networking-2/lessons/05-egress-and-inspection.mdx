@@ -1,0 +1,101 @@
+---
+slug: egress-and-inspection
+title: Centralised egress and inspection
+summary: Consolidating NAT gateways across many VPCs, and the one place routing can put an appliance in the path.
+estimatedMinutes: 11
+concepts: [transit-gateway, nat-gateway, gateway-endpoint, route-table]
+---
+
+Twenty VPCs, each with two NAT gateways for zone redundancy, is forty hourly charges and forty places to configure. Centralised egress reduces that to one shared VPC.
+
+## The shape
+
+A dedicated **egress VPC** holds the NAT gateways and the internet gateway. Spoke VPCs route `0.0.0.0/0` to the Transit Gateway, which routes it to the egress VPC.
+
+<Compare
+  columns={['NAT per VPC', 'Centralised egress VPC']}
+  rows={[
+    { label: 'NAT gateways for 20 VPCs', values: ['40 (two per VPC)', '2 or 3, in one VPC'] },
+    { label: 'Hourly cost', values: ['40 charges', '2-3 charges'] },
+    { label: 'Data processing', values: ['Per NAT', 'Per NAT, plus TGW per-GB on the way'] },
+    { label: 'Blast radius', values: ['One VPC', 'Every VPC, if the egress VPC has a bad day'] },
+    { label: 'Egress control', values: ['Twenty places', 'One place — a firewall, an allow-list'] },
+    { label: 'Cross-AZ charges', values: ['Avoidable with per-AZ NAT', 'Harder to avoid across the gateway'] },
+  ]}
+  chooseWhen={[
+    'A handful of VPCs, or where a shared egress failure would be unacceptable.',
+    'Many VPCs, and especially where egress must be inspected or allow-listed in one place.',
+  ]}
+/>
+
+<Callout type="cost">
+Centralised egress adds Transit Gateway per-GB processing to every byte that used to go straight out. Below roughly a dozen VPCs the NAT hourly savings may not cover it. Do the arithmetic with your actual egress volume rather than assuming consolidation is cheaper.
+</Callout>
+
+## Endpoints first
+
+Before consolidating NAT gateways, remove the traffic that should never have been on them.
+
+A **gateway endpoint for S3 and DynamoDB is free** and takes S3 traffic off the NAT path entirely. Interface endpoints for ECR, Systems Manager, Secrets Manager and CloudWatch cover most of what a private instance actually talks to.
+
+In many estates, adding endpoints reduces NAT processing enough that centralising becomes unnecessary — which is the cheaper outcome and the one to check first.
+
+<Callout type="security">
+Endpoints do something consolidation does not: an endpoint policy restricts *which* buckets are reachable at all. A centralised NAT with a firewall can allow-list domains; an endpoint policy allow-lists resources by ARN, which is more precise and cannot be worked around by resolving a different name.
+</Callout>
+
+## Inspection
+
+Module 3 established that routing cannot force traffic between two subnets in one VPC through an appliance, because the local route always wins.
+
+Across a VPC boundary it can. Traffic leaving a spoke crosses to the Transit Gateway, which routes it to an inspection VPC, where a Gateway Load Balancer distributes it to firewall appliances and returns it.
+
+<Snippet
+  lang="text"
+  filename="inspection-path.txt"
+  code={`spoke-a  10.1.0.0/16 ──┐
+spoke-b  10.2.0.0/16 ──┼──▶ Transit Gateway
+spoke-c  10.3.0.0/16 ──┘         │
+                                 │  spoke route table:
+                                 │  0.0.0.0/0 and 10.0.0.0/8 → inspection
+                                 ▼
+                         inspection VPC
+                                 │
+                         Gateway Load Balancer
+                                 │
+                    ┌────────────┼────────────┐
+                 appliance    appliance    appliance
+                                 │
+                                 ▼
+                    back to TGW → destination spoke
+
+East-west (spoke to spoke) and north-south (spoke to internet)
+both pass through. Two TGW route tables make that work:
+one for spokes that sends everything to inspection, one for the
+inspection attachment that sends traffic on to its real destination.`}
+/>
+
+<Callout type="gotcha">
+The inspection VPC needs its own route tables arranged so returning traffic does not loop back into inspection. Getting this wrong produces a routing loop that presents as complete packet loss between spokes — and it is the most common mistake in this design.
+</Callout>
+
+## The trade
+
+Centralised inspection gives one place to enforce and one place to log. It also puts every VPC's traffic through one path, which means its capacity, its cost and its failure are shared.
+
+For a regulated estate that is usually worth it. For three VPCs and no compliance requirement it is a lot of machinery.
+
+<Decision
+  question="A team runs six VPCs, each with two NAT gateways. The largest cost is NAT data processing, dominated by container image pulls and CloudWatch Logs. What do you do first?"
+  options={[
+    { id: 'a', text: 'Add VPC endpoints for ECR, S3 and CloudWatch Logs in each VPC' },
+    { id: 'b', text: 'Build a centralised egress VPC behind a Transit Gateway' },
+    { id: 'c', text: 'Reduce to one NAT gateway per VPC' },
+  ]}
+  answer="a"
+  reveal="(c) halves the hourly charge, does nothing about processing — which the question says is the dominant cost — and reintroduces the single-AZ dependency module 3 warned about. (b) is a real pattern and a large change, and it would still process this traffic through a NAT gateway somewhere while adding Transit Gateway per-GB on top. (a) removes the traffic from the NAT path entirely: the S3 gateway endpoint is free, and interface endpoints for ECR and Logs cost far less than processing every image pull. Do this first, then re-measure — consolidation often stops being worth it."
+/>
+
+## The decision this enables
+
+You attack NAT cost in the right order: remove traffic that should not be there, then consolidate what remains — rather than consolidating first and paying to process the same avoidable gigabytes in a new place.

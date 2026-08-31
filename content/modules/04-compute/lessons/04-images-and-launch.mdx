@@ -1,0 +1,103 @@
+---
+slug: images-and-launch
+title: Images and launch
+summary: What belongs baked into an AMI, what belongs in user data, and why the split decides how fast a fleet can scale.
+estimatedMinutes: 11
+concepts: [ami, user-data, instance-sizing, iac]
+---
+
+An instance launches from an **AMI** — a snapshot of a root volume plus some metadata — and then optionally runs a **user data** script on first boot. Where you draw the line between those two decides how long a scale-out takes and how reproducible it is.
+
+## The two extremes
+
+<Compare
+  columns={['Fully baked AMI', 'Minimal AMI + user data']}
+  rows={[
+    { label: 'Boot to serving traffic', values: ['Under a minute', 'Two to ten minutes, sometimes more'] },
+    { label: 'Reproducible', values: ['Identical every time — it is a snapshot', 'Depends on external repositories still being up'] },
+    { label: 'Patching a dependency', values: ['Rebuild the image, roll the fleet', 'Next boot picks it up'] },
+    { label: 'Failure mode', values: ['Rare, and caught at build time', 'A package repository outage becomes a scaling outage'] },
+    { label: 'Build pipeline needed', values: ['Yes — EC2 Image Builder or Packer', 'No'] },
+  ]}
+  chooseWhen={[
+    'Scaling speed matters, or the fleet is large enough that boot-time variance shows up as an incident.',
+    'A development environment, or a workload that scales rarely and slowly.',
+  ]}
+/>
+
+The middle is where most teams should sit: **bake the slow, stable layer; configure the fast, changing layer at boot.** Operating system, agents, runtime and dependencies go in the image. Configuration, secrets and the application version come from user data or a configuration service.
+
+<Callout type="gotcha">
+User data runs **once**, on first boot, as root — not on every start. Teams discover this when a script that "always runs" quietly stops after the first reboot. If you need something on every boot, install a systemd unit from the user data script rather than putting the logic in the script.
+</Callout>
+
+## Golden images need a pipeline
+
+An AMI built by hand on a Tuesday is a mystery by Friday. EC2 Image Builder gives you a defined recipe, a test stage and a distribution step:
+
+<Snippet
+  lang="yaml"
+  filename="image-recipe.yaml"
+  code={`# The slow, stable layer — everything that would otherwise cost you
+# minutes on every single scale-out event.
+name: app-base
+parentImage: 'arn:aws:imagebuilder:eu-west-1:aws:image/amazon-linux-2023-x86/x.x.x'
+components:
+  - name: patch-os
+  - name: install-cloudwatch-agent
+  - name: install-ssm-agent
+  - name: install-runtime          # language runtime, pinned version
+  - name: install-dependencies     # the slow apt/npm/pip step
+  - name: harden-cis-baseline
+tests:
+  - name: runtime-responds
+  - name: agent-reports-metrics    # a failed test stops distribution
+
+# The fast, changing layer stays in user data:
+#   - which application version to pull
+#   - which environment this is
+#   - secrets, fetched at boot from Secrets Manager using the instance role`}
+/>
+
+<Callout type="security">
+Never put a secret in user data. It is readable by anything on the instance through the metadata service, it appears in the launch template, and it is visible to anyone with `ec2:DescribeInstanceAttribute`. Fetch secrets at boot using the instance role instead.
+</Callout>
+
+## Launch templates over launch configurations
+
+Launch templates are versioned, support every modern EC2 feature, and are what Auto Scaling groups, Spot fleets and EC2 all consume. Launch configurations are the older form, are immutable, and no longer receive new features.
+
+<Snippet
+  lang="yaml"
+  filename="launch-template.yaml"
+  code={`LaunchTemplate:
+  Type: AWS::EC2::LaunchTemplate
+  Properties:
+    LaunchTemplateData:
+      ImageId: !Ref BakedAmi
+      IamInstanceProfile: { Arn: !GetAtt AppInstanceProfile.Arn }
+      MetadataOptions:
+        HttpTokens: required        # IMDSv2 only — closes SSRF credential theft
+        HttpPutResponseHopLimit: 1  # a container cannot reach the host's role
+      Monitoring: { Enabled: true }
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeType: gp3, Encrypted: true, DeleteOnTermination: true }`}
+/>
+
+`HttpTokens: required` deserves attention. IMDSv1 answers an unauthenticated `GET`, which means a server-side request forgery bug in your application can be used to read the instance's credentials. IMDSv2 requires a session token obtained with a `PUT`, which forgery cannot produce.
+
+<Decision
+  question="An Auto Scaling group takes eleven minutes to bring a new instance into service. The user data script installs the runtime, pulls dependencies, then deploys the application. Traffic spikes are lost during that window. What do you change first?"
+  options={[
+    { id: 'a', text: 'Increase the desired capacity so instances are already warm' },
+    { id: 'b', text: 'Bake the runtime and dependencies into the AMI, leaving only the deploy in user data' },
+    { id: 'c', text: 'Switch to a larger instance type so the install completes faster' },
+  ]}
+  answer="b"
+  reveal="(a) works and pays for idle capacity permanently to compensate for a slow boot — treating the symptom every hour of every day. (c) helps marginally; most of eleven minutes is network and package resolution, not CPU. (b) attacks the actual cost: the runtime and dependencies are the slow, stable layer, and they should not be re-fetched on every scale-out. Boot drops to under a minute, and as a bonus the fleet stops depending on an external package repository being up at exactly the moment traffic is spiking."
+/>
+
+## The decision this enables
+
+For any fleet you can now ask: **what does this instance do between launch and serving traffic, and which of it could have been done once, at build time?** The answer is usually most of it.

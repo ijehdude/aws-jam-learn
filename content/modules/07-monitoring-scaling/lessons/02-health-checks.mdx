@@ -1,0 +1,99 @@
+---
+slug: health-checks
+title: Health checks
+summary: The check decides who receives traffic, so a badly written one turns a small problem into a complete outage.
+estimatedMinutes: 11
+concepts: [health-check, target-group, auto-scaling, alb]
+---
+
+A health check looks trivial and is one of the highest-consequence configurations in an architecture. It decides membership of the target group, and membership decides whether anyone is serving traffic at all.
+
+## The cascade
+
+Consider a health check that requests `/health`, and `/health` queries the database.
+
+The database has a two-minute blip. Every instance fails its check. Every instance leaves the target group. The load balancer has no healthy targets and returns 503 to everyone. If the Auto Scaling group uses ELB health checks, it now terminates the entire fleet and launches replacements — which also fail, because the database is still blipping.
+
+A two-minute database problem has become a fifteen-minute total outage, and the fleet was never actually broken.
+
+<Callout type="security">
+The rule: **a health check should test what the instance can answer on its own.** Can it accept a connection, is the process running, is it not out of memory. Dependencies get alarms, not health checks — because an alarm pages a human, while a health check removes capacity.
+</Callout>
+
+## Two health checks, not one
+
+<Compare
+  columns={['Shallow — /health', 'Deep — /health/ready']}
+  rows={[
+    { label: 'Tests', values: ['The process is up and responding', 'Dependencies are reachable too'] },
+    { label: 'Used by', values: ['Load balancer target group', 'Deployment gates, alarms, dashboards'] },
+    { label: 'Failure means', values: ['This instance is broken — remove it', 'Something downstream is broken — page someone'] },
+    { label: 'If it fails everywhere', values: ['Correct: they are all broken', 'A cascade you do not want'] },
+  ]}
+  chooseWhen={[
+    'For the target group. Always. It must be answerable by the instance alone.',
+    'For alarms and deployment decisions, where the right response is to stop and think rather than to remove capacity.',
+  ]}
+/>
+
+## Getting the timings right
+
+Four settings, and the defaults are rarely right:
+
+<Snippet
+  lang="yaml"
+  filename="target-group.yaml"
+  code={`TargetGroup:
+  Type: AWS::ElasticLoadBalancingV2::TargetGroup
+  Properties:
+    HealthCheckPath: /health          # shallow: no database, no downstream calls
+    HealthCheckIntervalSeconds: 10    # how often
+    HealthCheckTimeoutSeconds: 5      # must be < interval
+    HealthyThresholdCount: 2          # 2 × 10 s = back in service after ~20 s
+    UnhealthyThresholdCount: 3        # 3 × 10 s = out of service after ~30 s
+    Matcher: { HttpCode: '200' }
+
+    # Let in-flight requests finish before the target is removed.
+    # Default is 300 s, which makes deployments feel broken.
+    TargetGroupAttributes:
+      - Key: deregistration_delay.timeout_seconds
+        Value: '30'
+
+AutoScalingGroup:
+  Properties:
+    HealthCheckType: ELB
+    # Long enough for boot AND application start. Too short and the group
+    # kills instances that were about to become healthy — a loop that
+    # looks exactly like a crash.
+    HealthCheckGracePeriod: 180`}
+/>
+
+Two asymmetries worth deliberate choice:
+
+- **Fail fast, recover slowly.** A low unhealthy threshold removes a broken instance quickly. A higher healthy threshold stops a flapping instance rejoining and failing again.
+- **The grace period must cover the slowest realistic start.** If it does not, the group terminates instances mid-boot and relaunches forever.
+
+<Callout type="gotcha">
+EC2 health checks and ELB health checks are different. EC2 checks only that the instance is running and its status checks pass — an application that has crashed still looks healthy. Setting `HealthCheckType: ELB` is what makes the Auto Scaling group replace instances that are up but not serving.
+</Callout>
+
+## Connection draining
+
+`deregistration_delay` is how long the load balancer keeps sending in-flight requests to a target that is being removed. The default of 300 seconds means a deployment appears to hang for five minutes per instance.
+
+Set it to a little more than your longest normal request. For most web applications, 30 seconds.
+
+<Decision
+  question="During a brief RDS failover, every instance in the target group is marked unhealthy and the site returns 503 for twelve minutes — far longer than the failover itself. What is the root cause?"
+  options={[
+    { id: 'a', text: 'The health check path queries the database, so a database blip empties the target group' },
+    { id: 'b', text: 'The Auto Scaling group’s grace period is too short' },
+    { id: 'c', text: 'The deregistration delay is set too high' },
+  ]}
+  answer="a"
+  reveal="(c) affects how long removal takes, not why everything was removed. (b) is a real and separate fault that would explain a relaunch loop — and it is a consequence here, not the cause. (a) is the cascade: the check tested a dependency rather than the instance, so a two-minute database event marked a perfectly healthy fleet as broken, and with ELB health checks the group then terminated and replaced instances that were fine. Move the dependency check to an alarm and the twelve minutes becomes two."
+/>
+
+## The decision this enables
+
+You can write a health check that fails when the instance is broken and stays quiet when something downstream is — which is the difference between graceful degradation and an outage you caused.

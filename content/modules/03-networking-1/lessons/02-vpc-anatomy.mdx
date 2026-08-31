@@ -1,0 +1,82 @@
+---
+slug: vpc-anatomy
+title: VPC anatomy and quotas
+summary: What a VPC actually is, what it spans, which limits are soft and which are hard, and why the default VPC is not the one you want in production.
+estimatedMinutes: 11
+concepts: [vpc, vpc-quota, secondary-cidr, availability-zone]
+---
+
+A VPC is a logically isolated virtual network inside **one Region**. You choose the address range, the subnet layout, the routing, and the traffic filtering. Nothing enters or leaves without a path you built.
+
+<Diagram id="vpc-anatomy" />
+
+## What spans what
+
+This trips people up constantly, so hold it precisely:
+
+- A **VPC** spans every Availability Zone in its Region.
+- A **subnet** lives in exactly one Availability Zone and never spans two.
+- An **internet gateway** attaches to the VPC, not to a subnet.
+- A **NAT gateway** lives in one specific subnet, in one specific AZ.
+- A **route table** is associated with subnets, and one subnet has exactly one.
+
+The consequence: high availability is a property of how you place subnets, not of the VPC itself. A VPC with all its subnets in one AZ is a single-AZ architecture wearing a Region-shaped costume.
+
+<Callout type="gotcha">
+AZ names are shuffled per account. `eu-west-1a` in your account and `eu-west-1a` in a colleague's account are usually different physical zones. If you need to compare placement across accounts, use the **AZ ID** (`euw1-az2`), which is stable.
+</Callout>
+
+## The limits worth knowing
+
+<Compare
+  columns={['Soft — raise via a quota request', 'Hard — design around it']}
+  rows={[
+    { label: 'VPCs per Region', values: ['5 by default', '—'] },
+    { label: 'Subnets per VPC', values: ['200 by default', '—'] },
+    { label: 'Route tables per VPC', values: ['200 by default', '—'] },
+    { label: 'Routes per route table', values: ['50, raisable to 1000', 'Above 125 may reduce network performance'] },
+    { label: 'IPv4 CIDRs per VPC', values: ['—', '5 (1 primary + 4 secondary)'] },
+    { label: 'Security groups per ENI', values: ['—', '5, raisable to 16'] },
+    { label: 'Rules per security group', values: ['60 inbound, 60 outbound', 'rules × groups per ENI ≤ 1000'] },
+    { label: 'Changing the primary CIDR', values: ['—', 'Impossible — recreate the VPC'] },
+  ]}
+  chooseWhen={[
+    'You hit a soft limit: file the quota increase early, because approval is not instant.',
+    'You are approaching a hard limit: change the design now, because there is no request that fixes it.',
+  ]}
+/>
+
+The one that ends careers is the last row. **A VPC\'s primary CIDR cannot be changed after creation.** You can add up to four *secondary* CIDR blocks, which helps — but they carry their own constraints.
+
+## Secondary CIDRs are a patch, not a plan
+
+You can extend a VPC with additional blocks when you run out of space. The rules:
+
+- The new block cannot overlap the existing ones, or any route in the VPC.
+- If your primary block is in `10.0.0.0/8`, a secondary from `172.16.0.0/12` is allowed — but mixing ranges makes every future firewall rule and peering conversation harder.
+- Some AWS features and appliances assume a contiguous range.
+
+<Callout type="cost">
+Addresses cost nothing. Address *exhaustion* costs an emergency migration. When the choice is a `/20` or a `/16` for a VPC that might grow, take the `/16`.
+</Callout>
+
+## The default VPC
+
+Every Region ships with a default VPC: `172.31.0.0/16`, one public subnet per AZ, an internet gateway already attached, and `map_public_ip_on_launch` turned on.
+
+That last setting is the problem. **Anything you launch into a default subnet gets a public IP automatically.** It is a fine place to run a five-minute experiment and a poor place to run anything with data in it.
+
+<Decision
+  question="A team has been running production in the default VPC for a year and now needs a private database tier. What is the cleanest move?"
+  options={[
+    { id: 'a', text: 'Add private subnets to the default VPC and disable auto-assign public IP on them' },
+    { id: 'b', text: 'Build a purpose-designed VPC and migrate' },
+    { id: 'c', text: 'Delete the default VPC immediately' },
+  ]}
+  answer="b"
+  reveal="Option (a) works technically and is a reasonable stop-gap, but it leaves you on 172.31.0.0/16 — the same range every other default VPC in the company uses, which makes future peering painful. Option (c) is a good hygiene step for unused Regions but does nothing for a running workload and will break anything that assumed it existed. Option (b) is the one that pays: you get an address range you chose, subnet tiers you designed, and no auto-assign surprises. Migration is real work, and it is cheaper now than after the next two services land."
+/>
+
+## The decision this enables
+
+Before creating a VPC, you now know the three things that are expensive to change later: **the primary CIDR, the AZ spread, and whether public IPs are automatic.** Everything else in a VPC is editable on a Tuesday afternoon.

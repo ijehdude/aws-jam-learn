@@ -1,0 +1,106 @@
+---
+slug: tracing-and-debugging
+title: Tracing a distributed system
+summary: Why per-service dashboards cannot answer "which one is slow", and what to instrument before you need it.
+estimatedMinutes: 11
+concepts: [xray, observability, microservice-tradeoff, service-discovery]
+---
+
+Twelve services, each with a healthy dashboard, and a page that takes four seconds. Every team looks at their own graph, sees nothing wrong, and the conversation goes nowhere.
+
+That is not a monitoring failure. It is the specific limitation of per-service metrics: they cannot follow one request.
+
+## The three signals, again
+
+Metrics say something is wrong. Logs say what happened to one request in one service. **Traces say where the time went across services** — and only traces answer the question above.
+
+<Compare
+  columns={['Per-service p99 dashboards', 'Distributed traces']}
+  rows={[
+    { label: 'Answers', values: ['Is this service slow in general?', 'Where did THIS request spend its time?'] },
+    { label: 'When every service looks fine', values: ['Dead end', 'Shows the hop that was slow for this request'] },
+    { label: 'Finds a fan-out problem', values: ['No', 'Yes — nine calls where you expected one'] },
+    { label: 'Cost', values: ['Low', 'Sampled, so proportional to the sample rate'] },
+    { label: 'Needs', values: ['Nothing extra', 'A trace id propagated through every hop'] },
+  ]}
+  chooseWhen={[
+    'Watching a known service for a known problem — alarms and dashboards.',
+    'Investigating something nobody anticipated, which is most incidents in a distributed system.',
+  ]}
+/>
+
+<Callout type="gotcha">
+The most common thing a first trace reveals is not a slow service. It is a **fan-out nobody knew about** — one page load making nine calls to the same service because a loop calls it per item. That is invisible to every per-service metric and obvious in a trace.
+</Callout>
+
+## Getting traces
+
+X-Ray needs three things:
+
+1. **The daemon**, as a sidecar in the task or on the host.
+2. **The SDK or an OpenTelemetry collector** in the application, so spans are created.
+3. **Propagation** of the trace header through every hop, including into queues and streams — asynchronous boundaries are where traces usually break.
+
+<Snippet
+  lang="json"
+  filename="xray-sidecar.json"
+  code={`{
+  "containerDefinitions": [
+    {
+      "name": "app",
+      "essential": true,
+      "environment": [
+        { "name": "AWS_XRAY_DAEMON_ADDRESS", "value": "127.0.0.1:2000" }
+      ]
+    },
+    {
+      "name": "xray-daemon",
+      "image": "public.ecr.aws/xray/aws-xray-daemon:latest",
+      "cpu": 32,
+      "memoryReservation": 256,
+      "portMappings": [{ "containerPort": 2000, "protocol": "udp" }],
+      "essential": false
+    }
+  ]
+}`}
+/>
+
+Note `essential: false` on the daemon. A tracing sidecar that dies must not take checkout down with it — the whole point of tracing is to help during a failure, not to cause one.
+
+## What to instrument before you need it
+
+Four things, and the fourth is the one people skip:
+
+1. **A correlation id** on every log line and every outbound call.
+2. **Request rate, error rate and duration** per service at p50, p95 and p99.
+3. **Saturation of the real constraint** — connection pool depth, queue backlog, not just CPU.
+4. **Deployment markers on the dashboard**, so "what changed?" is answerable at a glance.
+
+<Callout type="cost">
+Trace sampling is a cost lever with a sharp edge: sample 5% and you will usually miss the rare failure you most wanted to see. Sample low for successful requests and keep **all** errors and slow requests — X-Ray sampling rules support exactly that.
+</Callout>
+
+## Reading a trace
+
+A trace is a tree of spans. Three shapes recur:
+
+- **One long span** — that service is slow. Go and look at its logs for that request.
+- **Many short spans to the same service** — an unintended fan-out. A loop making one call per item.
+- **A gap between spans** — time spent somewhere untraced: a queue, a retry with backoff, a DNS lookup, or a connection pool with nothing free.
+
+That third one is where the surprises live, because the missing time is invisible everywhere else.
+
+<Decision
+  question="A page takes four seconds. Every service reports p99 under 200 ms. What is the most likely explanation?"
+  options={[
+    { id: 'a', text: 'The services are lying about their latency' },
+    { id: 'b', text: 'The request makes many sequential calls, each fast, and the total is the sum' },
+    { id: 'c', text: 'The load balancer is adding latency' },
+  ]}
+  answer="b"
+  reveal="(a) is where these conversations often go and is rarely true — the metrics are usually accurate about what they measure. (c) adds single-digit milliseconds and cannot account for four seconds. (b) is the common case and the reason per-service dashboards cannot find it: twenty sequential calls at 180 ms each is 3.6 seconds, with every service comfortably inside its p99 and nobody at fault. A trace shows it immediately, and the fix is usually parallelising the independent calls or collapsing them into one."
+/>
+
+## The decision this enables
+
+When a distributed system is slow and every dashboard is green, you know that is a normal and specific situation with a specific tool — and you know what needed instrumenting before the incident for that tool to work.

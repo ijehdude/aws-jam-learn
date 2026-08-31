@@ -1,0 +1,971 @@
+# Module 5 — Storage.
+
+- id: stor-shape-choice-01
+  type: scenario
+  module: storage
+  domain: performant
+  concepts: [storage-decision, efs, s3-storage-class]
+  difficulty: easy
+  stem: >
+    A team stores uploaded PDFs on an EBS volume attached to a single web
+    server. They want a second server for availability. Where should the PDFs
+    live?
+  options:
+    - id: a
+      text: "S3, with both servers reading and writing objects"
+      correct: true
+      why: >
+        Files written whole and read whole are the definition of object
+        storage. S3 is Regional, so neither server holds anything that needs
+        protecting, and the availability problem disappears rather than being
+        distributed.
+    - id: b
+      text: "EFS, mounted on both servers"
+      correct: false
+      why: >
+        It works, and it pays a per-gigabyte premium for concurrent POSIX
+        semantics that whole-file uploads do not need.
+      constraint_flip: >
+        EFS is the right answer when the application code cannot be changed —
+        a legacy component or a library that insists on opening a file path.
+    - id: c
+      text: "The same EBS volume attached to both servers with Multi-Attach"
+      correct: false
+      why: >
+        Multi-Attach exists on io2 volumes and requires a cluster-aware
+        filesystem. Two ordinary Linux servers writing the same ext4 will
+        corrupt it.
+      constraint_flip: >
+        Multi-Attach is genuinely right for clustered applications that manage
+        their own concurrency — Oracle RAC or a clustered filesystem that
+        expects shared block access.
+    - id: d
+      text: "Instance store on both servers, synchronised by the application"
+      correct: false
+      why: >
+        Instance store is lost when an instance stops. Building
+        synchronisation on top of storage with no durability adds a failure
+        mode rather than removing one.
+      constraint_flip: >
+        Instance store is right for a cache or scratch space that can be
+        rebuilt — where the speed is the point and the loss costs nothing.
+  explanation: >
+    Choose on access pattern, not on volume. Written whole, read whole, by
+    several readers, with no in-place modification — that is object storage.
+  reference:
+    - label: "Amazon S3 storage classes"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html"
+  variants: 3
+
+- id: stor-instance-store-02
+  type: mcq
+  module: storage
+  domain: resilient
+  concepts: [instance-store, durability, ebs-volume-type]
+  difficulty: medium
+  stem: >
+    An instance with data on an instance store volume is stopped for
+    maintenance and started again. What happens to the data?
+  options:
+    - id: a
+      text: "It is lost — instance store does not survive a stop, not only a termination"
+      correct: true
+      why: >
+        Stopping an instance releases the physical host. A start places it on
+        different hardware, and the locally attached storage does not follow.
+    - id: b
+      text: "It survives a stop but not a termination"
+      correct: false
+      why: >
+        This is true of EBS volumes with DeleteOnTermination set, and it is
+        exactly the wrong model for instance store.
+      constraint_flip: >
+        This describes an EBS root volume precisely — which is why the two are
+        so easy to confuse and why the distinction is worth over-learning.
+    - id: c
+      text: "It is preserved because instance store volumes are snapshotted automatically"
+      correct: false
+      why: >
+        Instance store cannot be snapshotted at all. There is no mechanism to
+        preserve it.
+      constraint_flip: >
+        Automatic snapshots are a real feature of EBS through Data Lifecycle
+        Manager — the durability story that instance store deliberately does
+        not have.
+    - id: d
+      text: "It is preserved if the instance is started in the same Availability Zone"
+      correct: false
+      why: >
+        Zone placement is irrelevant. The data was on one physical host, and
+        the instance will not return to it.
+      constraint_flip: >
+        Zone placement genuinely matters for EBS — a volume can only attach to
+        an instance in the same Availability Zone, which is a real constraint
+        when recovering a workload.
+  explanation: >
+    Instance store is fast, free with the instance, and has no durability at
+    all. Use it for caches, scratch and rebuildable replicas — never for
+    anything whose loss would matter.
+  reference:
+    - label: "Amazon EC2 instance store"
+      url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/InstanceStorage.html"
+  variants: 2
+
+- id: stor-gp2-burst-03
+  type: scenario
+  module: storage
+  domain: performant
+  concepts: [ebs-volume-type, iops]
+  difficulty: hard
+  stem: >
+    A PostgreSQL database on a 500 GB gp2 volume slows progressively every
+    afternoon under load. CPU sits at 30% and memory is not saturated. What do
+    you check?
+  options:
+    - id: a
+      text: "The volume's BurstBalance metric"
+      correct: true
+      why: >
+        A 500 GB gp2 volume has a baseline of 1,500 IOPS and bursts to 3,000
+        while credits last. Progressive afternoon slowdown is the signature of
+        a credit bucket draining.
+    - id: b
+      text: "Whether the instance has enough memory for the working set"
+      correct: false
+      why: >
+        The scenario rules it out, and memory pressure produces a sharp cliff
+        with swapping rather than a progressive decline.
+      constraint_flip: >
+        Memory is the right first check when the slowdown is abrupt and the
+        instance shows swap activity — a different curve with a different cause.
+    - id: c
+      text: "Whether the database needs a read replica to spread load"
+      correct: false
+      why: >
+        This is a remedy chosen before a diagnosis. Adding a replica may simply
+        move an IO problem onto a second volume of the same type.
+      constraint_flip: >
+        A read replica is exactly right once you have established that read
+        volume — not storage throughput — is the constraint.
+    - id: d
+      text: "Whether the EBS volume is in the same Availability Zone as the instance"
+      correct: false
+      why: >
+        A volume cannot be attached across zones at all, so if it is attached
+        it is in the right zone.
+      constraint_flip: >
+        Zone placement is worth verifying when planning a *recovery* — a
+        snapshot restored into the wrong zone cannot attach to the instance
+        waiting for it.
+  explanation: >
+    gp2 ties performance to size through a burst bucket. gp3 removes the model
+    entirely — provisioned IOPS independent of capacity, usually at lower cost.
+    Migrating gp2 to gp3 is an in-place change with no downtime.
+  reference:
+    - label: "EBS volume types"
+      url: "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-volume-types.html"
+  variants: 2
+
+- id: stor-gp3-migration-04
+  type: mcq
+  module: storage
+  domain: cost
+  concepts: [ebs-volume-type, iops]
+  difficulty: easy
+  stem: >
+    A fleet uses gp2 volumes sized well above their capacity needs, because the
+    team wanted more IOPS. What does moving to gp3 change?
+  options:
+    - id: a
+      text: "IOPS can be provisioned independently of volume size, so the volumes can shrink"
+      correct: true
+      why: >
+        gp2 ties IOPS to size at 3 IOPS per GB, which forces over-provisioning
+        of capacity to buy performance. gp3 sells the two separately and is
+        cheaper per gigabyte.
+    - id: b
+      text: "Nothing — gp3 has the same performance model with a different name"
+      correct: false
+      why: >
+        The performance model is the substantive difference. gp3 has no burst
+        bucket and no size coupling.
+      constraint_flip: >
+        This would be a fair description of moving between generations of the
+        *same* type, where the change really is cosmetic.
+    - id: c
+      text: "Durability improves to 99.999%"
+      correct: false
+      why: >
+        gp3 has the same durability as gp2. Higher durability is an io2
+        property.
+      constraint_flip: >
+        io2 does offer 99.999% durability, which is the reason to choose it for
+        a database where a volume failure would be a serious incident.
+    - id: d
+      text: "The volume becomes attachable to multiple instances"
+      correct: false
+      why: >
+        Multi-Attach is an io2 feature. gp3 remains single-attach.
+      constraint_flip: >
+        Multi-Attach on io2 is the right answer when a clustered application
+        genuinely needs shared block access and manages its own concurrency.
+  explanation: >
+    gp3 decouples IOPS and throughput from capacity, removes the burst bucket,
+    and costs about 20% less per gigabyte. It is one of the few changes that is
+    cheaper and better with no trade-off.
+  reference:
+    - label: "General purpose SSD volumes"
+      url: "https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html"
+  variants: 2
+
+- id: stor-efs-vs-fsx-05
+  type: mcq
+  module: storage
+  domain: performant
+  concepts: [efs, fsx, storage-decision]
+  difficulty: easy
+  stem: >
+    A Windows application needs a shared file share with Active Directory
+    permissions, mounted by several EC2 instances. Which service?
+  options:
+    - id: a
+      text: "FSx for Windows File Server"
+      correct: true
+      why: >
+        It speaks SMB and integrates with Active Directory for authentication
+        and Windows ACLs — neither of which EFS provides.
+    - id: b
+      text: "EFS with an SMB gateway in front"
+      correct: false
+      why: >
+        EFS is NFS. Bolting a translation layer in front adds an unmanaged
+        component to reimplement what a managed service already does.
+      constraint_flip: >
+        EFS is exactly right when the same requirement comes from Linux
+        instances needing NFS, where it is the simpler and cheaper answer.
+    - id: c
+      text: "FSx for Lustre"
+      correct: false
+      why: >
+        Lustre is a high-performance POSIX filesystem for HPC and machine
+        learning. It does not serve SMB or integrate with Windows ACLs.
+      constraint_flip: >
+        FSx for Lustre is the answer when the requirement mentions
+        high-performance computing or reading training data from S3 at very
+        high throughput.
+    - id: d
+      text: "S3 with a File Gateway"
+      correct: false
+      why: >
+        File Gateway presents S3 as a share to on-premises systems. For EC2
+        instances inside AWS it adds a hop and an appliance for no benefit.
+      constraint_flip: >
+        File Gateway is right when the clients are on-premises and need AWS
+        storage to appear as a local share.
+  explanation: >
+    "Windows" and "Active Directory" point at FSx for Windows every time. EFS
+    is Linux NFS; Lustre is HPC; File Gateway is for on-premises clients.
+  reference:
+    - label: "Amazon FSx for Windows File Server"
+      url: "https://docs.aws.amazon.com/fsx/latest/WindowsGuide/what-is.html"
+  variants: 2
+
+- id: stor-efs-mount-target-06
+  type: scenario
+  module: storage
+  domain: resilient
+  concepts: [efs, storage-decision]
+  difficulty: medium
+  stem: >
+    Instances in eu-west-1a mount an EFS filesystem successfully. Instances in
+    eu-west-1b hang when they try. Security groups allow NFS between the
+    instance and mount target groups. What is missing?
+  options:
+    - id: a
+      text: "A mount target in the eu-west-1b subnet"
+      correct: true
+      why: >
+        EFS is reached through one mount target per Availability Zone, each
+        with its own network interface. A zone without one has nothing to
+        connect to, and the symptom is a hang rather than a refusal.
+    - id: b
+      text: "A VPC endpoint for EFS"
+      correct: false
+      why: >
+        EFS is reached over NFS through the mount target's private address, not
+        through a service endpoint.
+      constraint_flip: >
+        A VPC endpoint is exactly what is missing in the equivalent S3
+        scenario, where a private subnet needs to reach S3 without a NAT
+        gateway.
+    - id: c
+      text: "The filesystem must be recreated in Regional rather than One Zone mode"
+      correct: false
+      why: >
+        A One Zone filesystem would fail differently and the scenario does not
+        indicate one. Adding a mount target is the fix either way.
+      constraint_flip: >
+        One Zone versus Regional is the right question when the concern is
+        surviving a zone failure rather than reaching the filesystem at all.
+    - id: d
+      text: "The instances need the EFS mount helper installed"
+      correct: false
+      why: >
+        The mount helper adds TLS and IAM authorisation convenience. Without it
+        a plain NFS mount still works — and it would fail in both zones, not one.
+      constraint_flip: >
+        The mount helper is genuinely required when using encryption in transit
+        or IAM authorisation, which fail with a plain mount command.
+  explanation: >
+    One mount target per Availability Zone you have instances in. A missing one
+    presents as "works in one zone, hangs in another", which reads like a
+    network fault and is a configuration gap.
+  reference:
+    - label: "EFS mount targets"
+      url: "https://docs.aws.amazon.com/efs/latest/ug/accessing-fs.html"
+  variants: 2
+
+- id: stor-lifecycle-design-07
+  type: tradeoff
+  module: storage
+  domain: cost
+  concepts: [s3-lifecycle, s3-storage-class]
+  difficulty: medium
+  priority: cost
+  stem: >
+    400 TB of analytics output. 20 TB is queried regularly; 380 TB has not been
+    read in two years and must be retained for seven. Cost is the priority.
+  options:
+    - id: a
+      text: "Lifecycle: Standard for 30 days, then Glacier Deep Archive, expiring at seven years"
+      correct: true
+      why: >
+        The access pattern is known — read soon after writing or not at all —
+        so an explicit rule encodes it with no monitoring overhead. The
+        expiration matters as much as the transition: without it you keep
+        paying for year eight.
+    - id: b
+      text: "Intelligent-Tiering on the whole bucket"
+      correct: false
+      why: >
+        Defensible, and it pays a per-object monitoring charge forever to
+        rediscover a pattern you already know.
+      constraint_flip: >
+        Intelligent-Tiering is the right answer when the access pattern is
+        genuinely unknown or varies per object — most data lakes, where some
+        files are read for years and others never.
+    - id: c
+      text: "Move everything to Glacier Deep Archive immediately"
+      correct: false
+      why: >
+        The 20 TB that is actively queried would need 12 to 48 hours per
+        retrieval. That is not a tiering decision, it is an outage.
+      constraint_flip: >
+        Immediate deep archiving is correct for data written purely for
+        compliance that nobody expects to read — regulatory retention where a
+        two-day retrieval is acceptable.
+    - id: d
+      text: "S3 Standard-IA for everything, with no expiration"
+      correct: false
+      why: >
+        Standard-IA is far more expensive than Glacier for data untouched in
+        two years, and without expiration the bill grows forever.
+      constraint_flip: >
+        Standard-IA is right for data read a few times a year where a
+        millisecond retrieval is still required — a monthly report over old
+        records.
+  explanation: >
+    Lifecycle rules encode a pattern you already know; Intelligent-Tiering
+    discovers one you do not. And the expiration rule is the half people omit —
+    without it, retention becomes forever.
+  reference:
+    - label: "S3 lifecycle configuration"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html"
+  variants: 2
+
+- id: stor-min-duration-08
+  type: fill
+  module: storage
+  domain: cost
+  concepts: [s3-storage-class]
+  difficulty: medium
+  stem: >
+    What is the minimum billable storage duration, in days, for an object in S3
+    Glacier Deep Archive?
+  unit: days
+  constraint_flip: >
+    The minimum only bites for objects that turn out to be short-lived. If the
+    data genuinely must be kept for years, the minimum duration is irrelevant
+    and the class is simply the cheapest option available — which is why it
+    suits compliance retention and not a staging area.
+  answer:
+    accept: ["180", "one hundred and eighty"]
+    placeholder: "a number"
+    nearMisses:
+      - value: "90"
+        why: >
+          Ninety days is the minimum for the Glacier Instant Retrieval and
+          Glacier Flexible Retrieval classes. Deep Archive is longer.
+        constraint_flip: >
+          Ninety is the right answer for either Glacier class other than Deep
+          Archive — worth keeping straight, because it changes when early
+          deletion becomes expensive.
+      - value: "30"
+        why: >
+          Thirty days is the minimum for Standard-IA and One Zone-IA.
+  explanation: >
+    180 days. Delete a Deep Archive object after a week and you are still
+    billed for 180 — which is why aggressive lifecycle transitions can increase
+    a bill for data that turns out to be short-lived.
+  reference:
+    - label: "S3 storage classes"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html"
+  variants: 2
+
+- id: stor-multipart-waste-09
+  type: mcq
+  module: storage
+  domain: cost
+  concepts: [s3-lifecycle, s3-versioning]
+  difficulty: hard
+  stem: >
+    A bucket's storage cost is far higher than the total size of the objects
+    visible in the console. Versioning is enabled. What are the two most likely
+    causes?
+  options:
+    - id: a
+      text: "Noncurrent object versions, and parts left behind by incomplete multipart uploads"
+      correct: true
+      why: >
+        Both are billed and neither appears in a normal object listing.
+        Incomplete multipart parts in particular accumulate invisibly on
+        buckets with heavy large-file traffic.
+    - id: b
+      text: "Objects in Glacier classes are billed at Standard rates until restored"
+      correct: false
+      why: >
+        Archived objects are billed at their own class rate. Restoring creates
+        a temporary copy that is billed separately.
+      constraint_flip: >
+        A restored copy genuinely is billed at Standard rates for the duration
+        of the restore window — a real and separate cost that surprises people
+        during a bulk retrieval.
+    - id: c
+      text: "Cross-Region Replication is duplicating the data into the same bill"
+      correct: false
+      why: >
+        Replication cost appears against the destination bucket, and it is not
+        enabled in this scenario.
+      constraint_flip: >
+        Replication is exactly the explanation when the *account* bill grew and
+        a destination bucket in another Region appeared alongside it.
+    - id: d
+      text: "S3 charges for the metadata of deleted objects indefinitely"
+      correct: false
+      why: >
+        Delete markers are tiny and effectively free. They are not a
+        meaningful cost.
+      constraint_flip: >
+        Delete markers do matter for *performance* rather than cost — millions
+        of them slow down listing operations noticeably.
+  explanation: >
+    Two lifecycle rules fix this: NoncurrentVersionExpiration and
+    AbortIncompleteMultipartUpload. The second is the one nobody writes and
+    every heavy-upload bucket needs.
+  reference:
+    - label: "Managing incomplete multipart uploads"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html"
+  variants: 2
+
+- id: stor-encryption-choice-10
+  type: tradeoff
+  module: storage
+  domain: secure
+  concepts: [s3-encryption, s3-access-control]
+  difficulty: medium
+  priority: blast-radius
+  stem: >
+    A compliance requirement states that every decryption of a dataset must be
+    individually auditable, and access must be revocable without touching the
+    objects. Which encryption model?
+  options:
+    - id: a
+      text: "SSE-KMS with a customer managed key"
+      correct: true
+      why: >
+        Every use of the key is a CloudTrail event, and revoking access is a
+        change to the key policy — instant, and without rewriting a single
+        object.
+    - id: b
+      text: "SSE-S3"
+      correct: false
+      why: >
+        The key is managed invisibly by AWS. There is no per-decryption audit
+        trail and no key policy to revoke through.
+      constraint_flip: >
+        SSE-S3 is the right default for everything without an audit or
+        revocation requirement — it is free, automatic on new objects, and has
+        no request-rate ceiling.
+    - id: c
+      text: "SSE-C, supplying the key with each request"
+      correct: false
+      why: >
+        AWS never stores the key, so AWS also cannot audit its use. Losing the
+        key means losing the data permanently.
+      constraint_flip: >
+        SSE-C is the answer when a regulation requires that the key never
+        resides in AWS at all — a genuine requirement in some jurisdictions,
+        with the key management burden that follows.
+    - id: d
+      text: "Client-side encryption before upload"
+      correct: false
+      why: >
+        Strongest confidentiality against AWS itself, and it moves both the
+        audit trail and the revocation problem entirely into your own systems.
+      constraint_flip: >
+        Client-side encryption is right when the threat model includes AWS —
+        where the requirement is that the provider must be unable to read the
+        data under any circumstance.
+  explanation: >
+    Who holds the key decides what is auditable and what is revocable. KMS is
+    the option that puts both under an IAM policy you control. Enable S3 Bucket
+    Keys alongside it to keep the per-request KMS cost down.
+  reference:
+    - label: "Server-side encryption with KMS"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html"
+  variants: 2
+
+- id: stor-block-public-access-11
+  type: scenario
+  module: storage
+  domain: secure
+  concepts: [s3-access-control, resource-policy]
+  difficulty: hard
+  stem: >
+    An auditor asks you to prove a bucket cannot be read by anyone outside your
+    organisation. Block Public Access is enabled. Is that sufficient evidence?
+  options:
+    - id: a
+      text: "No — it covers anonymous public access only; run IAM Access Analyzer to check for external principals"
+      correct: true
+      why: >
+        A bucket policy granting a specific external AWS account is not public
+        and is not affected by Block Public Access. Access Analyzer evaluates
+        policies, ACLs and access points together and reports every principal
+        outside the account or organisation.
+    - id: b
+      text: "Yes — Block Public Access prevents all access from outside the account"
+      correct: false
+      why: >
+        It prevents public and anonymous access. Named external principals are
+        a different mechanism and are unaffected.
+      constraint_flip: >
+        This would be sufficient if the auditor's question were specifically
+        about *anonymous internet* access, which is what Block Public Access is
+        designed to guarantee.
+    - id: c
+      text: "No — you also need to prove the objects are encrypted"
+      correct: false
+      why: >
+        Encryption governs how data is stored, not who may call GetObject. A
+        KMS-encrypted bucket can be perfectly readable by a stranger.
+      constraint_flip: >
+        Encryption evidence is exactly what is needed for a *different* control
+        — protecting data at rest against physical media compromise, which most
+        frameworks ask about separately.
+    - id: d
+      text: "No — you need to enable CloudTrail data events for the bucket first"
+      correct: false
+      why: >
+        Data events record access that has already happened. They cannot show
+        a standing grant nobody has used yet, which is the more dangerous case.
+      constraint_flip: >
+        CloudTrail data events are the right evidence when the question is who
+        *has* read the objects rather than who could.
+  explanation: >
+    Block Public Access closes anonymous access. It does not close deliberate
+    cross-account sharing. Adding a Deny with aws:PrincipalOrgID to the bucket
+    policy is what makes the guarantee hold structurally.
+  reference:
+    - label: "Blocking public access"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html"
+  variants: 2
+
+- id: stor-object-lock-12
+  type: mcq
+  module: storage
+  domain: secure
+  concepts: [s3-versioning, s3-access-control, durability]
+  difficulty: medium
+  stem: >
+    A regulator requires that audit records cannot be deleted or altered for
+    five years, by anyone, including an account administrator. What provides
+    that?
+  options:
+    - id: a
+      text: "S3 Object Lock in Compliance mode"
+      correct: true
+      why: >
+        Compliance mode prevents deletion or shortening of the retention period
+        by any principal, including the root user, until the period expires.
+        That is what a regulator means by immutable.
+    - id: b
+      text: "Versioning with MFA Delete enabled"
+      correct: false
+      why: >
+        MFA Delete raises the bar for deletion; it does not remove the
+        possibility. Someone with the root credential and the MFA device can
+        still delete.
+      constraint_flip: >
+        Versioning with MFA Delete is the right control when the goal is
+        protection against accidental or compromised-credential deletion rather
+        than a regulatory immutability guarantee.
+    - id: c
+      text: "An SCP denying s3:DeleteObject on the bucket"
+      correct: false
+      why: >
+        Strong, and an organisation administrator can amend the SCP. It is a
+        policy control, not an immutability guarantee.
+      constraint_flip: >
+        An SCP is the right layer when the requirement is an internal guardrail
+        that must survive a compromised account administrator but should still
+        be changeable deliberately.
+    - id: d
+      text: "Glacier Deep Archive with a 180-day minimum duration"
+      correct: false
+      why: >
+        The minimum duration is a billing construct. It does not prevent
+        deletion — you simply pay for the remaining days.
+      constraint_flip: >
+        Deep Archive is a reasonable *storage class* choice underneath Object
+        Lock for records that must be retained cheaply and rarely read.
+  explanation: >
+    Object Lock has two modes. Governance mode can be overridden by a principal
+    with a specific permission; Compliance mode cannot be overridden by anyone.
+    It must be enabled at bucket creation, which is worth knowing before you
+    create the bucket.
+  reference:
+    - label: "S3 Object Lock"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html"
+  variants: 2
+
+- id: stor-migration-arithmetic-13
+  type: scenario
+  module: storage
+  domain: performant
+  concepts: [snow-family, datasync]
+  difficulty: medium
+  stem: >
+    300 TB must move from an on-premises NAS to S3 within three weeks. The
+    internet link is 500 Mbps and shared with production traffic. What do you
+    use?
+  options:
+    - id: a
+      text: "Several Snowball Edge devices filled in parallel"
+      correct: true
+      why: >
+        300 TB over 500 Mbps is roughly 55 days at full saturation and longer
+        once throttled to protect production. Devices meet the deadline and
+        leave the production link alone.
+    - id: b
+      text: "DataSync over the existing link, throttled to protect production"
+      correct: false
+      why: >
+        The arithmetic misses the deadline by more than a month. Throttling to
+        protect production makes it worse.
+      constraint_flip: >
+        DataSync is exactly right for the delta that accumulates while the
+        devices are in transit — and for the ongoing sync afterwards.
+    - id: c
+      text: "Provision Direct Connect, then transfer with DataSync"
+      correct: false
+      why: >
+        A Direct Connect circuit typically takes weeks to provision. The
+        three-week window is gone before any data moves.
+      constraint_flip: >
+        Direct Connect is the right investment when the requirement is ongoing
+        hybrid bandwidth rather than a one-off migration with a deadline.
+    - id: d
+      text: "S3 Transfer Acceleration over the existing link"
+      correct: false
+      why: >
+        Transfer Acceleration improves long-distance routing. It cannot exceed
+        the capacity of a 500 Mbps link.
+      constraint_flip: >
+        Transfer Acceleration genuinely helps when the bottleneck is distance
+        and packet loss rather than raw link capacity — uploads from another
+        continent over a fat pipe.
+  explanation: >
+    Do the arithmetic before comparing services. Past about a week of
+    continuous transfer, price a Snowball — and remember the link is shared, so
+    the usable bandwidth is not the headline number.
+  reference:
+    - label: "AWS Snow Family"
+      url: "https://docs.aws.amazon.com/snowball/latest/developer-guide/whatisedge.html"
+  variants: 2
+
+- id: stor-gateway-mode-14
+  type: mcq
+  module: storage
+  domain: performant
+  concepts: [snow-family, datasync, storage-decision]
+  difficulty: medium
+  stem: >
+    A company wants to retire its physical tape library but keep its existing
+    backup software unchanged. Which service fits?
+  options:
+    - id: a
+      text: "Storage Gateway in Tape Gateway mode"
+      correct: true
+      why: >
+        It presents a virtual tape library over iSCSI, so the existing backup
+        software writes to what it believes are tapes while the data lands in
+        S3 and Glacier.
+    - id: b
+      text: "Storage Gateway in File Gateway mode"
+      correct: false
+      why: >
+        File Gateway presents NFS or SMB shares. Backup software expecting a
+        tape library will not use it without reconfiguration.
+      constraint_flip: >
+        File Gateway is right when on-premises systems need to read and write
+        files that should end up as S3 objects — a media archive or a shared
+        drive.
+    - id: c
+      text: "AWS Backup with an on-premises agent"
+      correct: false
+      why: >
+        AWS Backup orchestrates backups of AWS resources. It does not replace
+        an on-premises backup product's tape target.
+      constraint_flip: >
+        AWS Backup is exactly right for centralising backup of AWS resources
+        themselves — EBS, RDS, EFS, DynamoDB — under one policy.
+    - id: d
+      text: "DataSync with a scheduled task to S3 Glacier"
+      correct: false
+      why: >
+        DataSync moves files. The backup software's tape workflow, catalogue
+        and retention would all have to be replaced.
+      constraint_flip: >
+        DataSync is right when you are willing to change the workflow — moving
+        from tape to a file-based backup process as part of the migration.
+  explanation: >
+    Storage Gateway's three modes map to three questions: File for shares,
+    Volume for iSCSI block, Tape for a virtual tape library. "Keep the existing
+    backup software" is the phrase that selects Tape Gateway.
+  reference:
+    - label: "AWS Storage Gateway"
+      url: "https://docs.aws.amazon.com/storagegateway/latest/tgw/WhatIsStorageGateway.html"
+  variants: 2
+
+- id: stor-class-order-15
+  type: ordering
+  module: storage
+  domain: cost
+  concepts: [s3-storage-class, s3-lifecycle]
+  difficulty: medium
+  stem: >
+    Arrange these S3 storage classes from fastest retrieval to slowest.
+  constraint_flip: >
+    Order by *price* and the sequence is nearly the same but not identical —
+    One Zone-IA is cheaper than Standard-IA at the same retrieval speed,
+    because it trades a zone rather than time. Whenever two classes retrieve
+    equally fast, the thing being traded is durability or a minimum commitment
+    instead.
+  steps:
+    - id: standard
+      text: "S3 Standard"
+      why: >
+        Millisecond retrieval, no minimum duration, no retrieval fee. The
+        baseline everything else discounts against.
+    - id: ia
+      text: "S3 Standard-Infrequent Access"
+      why: >
+        Also millisecond retrieval, but with a 30-day minimum and a per-GB
+        retrieval fee — cheaper to store, more expensive to read.
+    - id: glacier-ir
+      text: "S3 Glacier Instant Retrieval"
+      why: >
+        Still milliseconds, with a 90-day minimum. The cheapest class that
+        still answers immediately.
+    - id: glacier-flex
+      text: "S3 Glacier Flexible Retrieval"
+      why: >
+        Minutes to twelve hours depending on the retrieval tier you request.
+        The first class where retrieval is an operation rather than a read.
+    - id: deep
+      text: "S3 Glacier Deep Archive"
+      why: >
+        Twelve to forty-eight hours, 180-day minimum. Cheapest storage
+        available, for data you hope never to read.
+  explanation: >
+    Durability is eleven nines in every class. What you trade downward is
+    retrieval time, retrieval cost, and how long you commit to keeping it.
+  reference:
+    - label: "S3 storage classes"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html"
+  variants: 0
+
+- id: stor-one-zone-16
+  type: mcq
+  module: storage
+  domain: resilient
+  concepts: [s3-storage-class, durability]
+  difficulty: medium
+  stem: >
+    Which data is a suitable candidate for S3 One Zone-Infrequent Access?
+  options:
+    - id: a
+      text: "Thumbnails regenerated automatically from originals held in S3 Standard"
+      correct: true
+      why: >
+        One Zone-IA loses the data if its Availability Zone is lost. That is
+        acceptable precisely when the data can be recreated from a source that
+        is stored more durably.
+    - id: b
+      text: "The only copy of seven years of audit records"
+      correct: false
+      why: >
+        A single zone holding the only copy of records that cannot be
+        regenerated is exactly the case One Zone-IA is unsuitable for.
+      constraint_flip: >
+        Audit records belong in a Glacier class with Object Lock — cheaper than
+        Standard-IA and immutable, which is what the requirement actually needs.
+    - id: c
+      text: "Customer-uploaded documents accessed a few times a year"
+      correct: false
+      why: >
+        Customer uploads cannot be regenerated. Losing a zone would mean losing
+        their data permanently.
+      constraint_flip: >
+        Standard-IA is the right class for exactly this profile — infrequent
+        access with millisecond retrieval and multi-zone durability.
+    - id: d
+      text: "Active session data for a web application"
+      correct: false
+      why: >
+        Session data needs low-latency read and write on every request. S3 is
+        the wrong service before the class is even considered.
+      constraint_flip: >
+        A session store belongs in ElastiCache or DynamoDB, where
+        single-digit-millisecond reads and a TTL are the native model.
+  explanation: >
+    One Zone-IA is a durability trade, not a speed one. Use it only for data
+    you could rebuild — derived artifacts, caches, replicated copies.
+  reference:
+    - label: "S3 One Zone-IA"
+      url: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html"
+  variants: 2
+
+- id: stor-transfer-cost-17
+  type: multi
+  module: storage
+  domain: cost
+  concepts: [s3-storage-class, s3-lifecycle, durability]
+  difficulty: medium
+  stem: >
+    An S3 bill is dominated by data transfer out to the internet. Select the
+    TWO changes that address it directly.
+  options:
+    - id: a
+      text: "Serve the objects through CloudFront instead of directly from S3"
+      correct: true
+      why: >
+        Transfer from S3 to CloudFront is free, and CloudFront's egress rate is
+        lower than S3's. Cached objects also avoid the origin fetch entirely.
+    - id: b
+      text: "Compress objects before storing and serve them compressed"
+      correct: true
+      why: >
+        Egress is billed per byte. Fewer bytes leaving is a direct, proportional
+        reduction.
+    - id: c
+      text: "Move the objects to S3 Glacier Instant Retrieval"
+      correct: false
+      why: >
+        Storage class affects storage cost, not egress. The same bytes leaving
+        cost the same regardless of which class they came from.
+      constraint_flip: >
+        Changing storage class is exactly right when the *storage* line
+        dominates the bill rather than transfer — a different diagnosis with a
+        different fix.
+    - id: d
+      text: "Enable S3 Transfer Acceleration"
+      correct: false
+      why: >
+        Transfer Acceleration adds a per-GB charge on top of transfer. It makes
+        long-distance uploads faster and the bill larger.
+      constraint_flip: >
+        Transfer Acceleration is worth its cost when upload *speed* from
+        distant clients is the problem being solved, not the bill.
+    - id: e
+      text: "Enable versioning so repeated downloads are served from cache"
+      correct: false
+      why: >
+        Versioning keeps old versions of objects. It has no caching behaviour
+        and increases storage cost.
+      constraint_flip: >
+        Versioning is the right control for recoverability from accidental
+        deletion — an availability concern, not a cost one.
+  explanation: >
+    Three lines dominate an S3 bill and each has its own fix: storage responds
+    to lifecycle rules, requests respond to object size, and egress responds to
+    a CDN and to sending fewer bytes.
+  reference:
+    - label: "Amazon CloudFront with S3"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistS3AndCustomOrigins.html"
+  variants: 2
+
+- id: stor-efs-lifecycle-18
+  type: mcq
+  module: storage
+  domain: cost
+  concepts: [efs, s3-lifecycle]
+  difficulty: easy
+  stem: >
+    An EFS filesystem holds 40 TB, most of which has not been read in over a
+    year. What is the single most effective cost change?
+  options:
+    - id: a
+      text: "Enable EFS lifecycle management to move unread files to Infrequent Access"
+      correct: true
+      why: >
+        EFS Infrequent Access costs roughly a tenth of Standard per gigabyte.
+        Turning on lifecycle management to transition files unread for 30 days
+        is one setting and applies to the whole filesystem.
+    - id: b
+      text: "Migrate the filesystem to S3 and mount it with a File Gateway"
+      correct: false
+      why: >
+        A large migration and an appliance to operate, when a single setting
+        captures most of the saving.
+      constraint_flip: >
+        Migrating to S3 is genuinely right when nothing actually requires
+        filesystem semantics — then you avoid the EFS premium entirely rather
+        than discounting it.
+    - id: c
+      text: "Switch from Elastic to Provisioned throughput mode"
+      correct: false
+      why: >
+        Throughput mode affects performance billing, not storage cost, and
+        provisioning throughput you do not need would increase the bill.
+      constraint_flip: >
+        Provisioned throughput is right when a small filesystem needs more
+        throughput than its size would earn under the bursting model.
+    - id: d
+      text: "Reduce the filesystem's provisioned capacity"
+      correct: false
+      why: >
+        EFS has no provisioned capacity. It grows and shrinks with what you
+        store, and is billed accordingly.
+      constraint_flip: >
+        Reducing provisioned capacity is exactly the right move on EBS, where
+        you do pay for allocated size regardless of use.
+  explanation: >
+    EFS lifecycle management is the highest-value single setting on most EFS
+    bills. Files move to Infrequent Access after a period you choose and move
+    back automatically when read.
+  reference:
+    - label: "EFS lifecycle management"
+      url: "https://docs.aws.amazon.com/efs/latest/ug/lifecycle-management-efs.html"
+  variants: 2

@@ -1,0 +1,129 @@
+---
+slug: roles-and-cross-account
+title: Roles across account boundaries
+summary: How one account grants another access without ever handing over a credential, and the conditions that keep the grant honest.
+estimatedMinutes: 13
+concepts: [iam-role, trust-policy, sts-assume-role, resource-policy, policy-condition]
+---
+
+Cross-account access is where IAM stops being a formality and starts being architecture. The good news is that it is the same two policies you already know, pointed at each other.
+
+## The shape
+
+Account A has data. Account B needs it. Nobody exchanges credentials.
+
+1. **Account A creates a role** with a permissions policy describing what may be done to its data.
+2. **Account A's trust policy** names account B as a permitted assumer.
+3. **Account B grants its own principal** permission to call `sts:AssumeRole` on that role ARN.
+4. Account B's principal assumes the role and gets a temporary session **in account A**.
+
+Both sides must agree. Neither can do it unilaterally, which is the property that makes it safe.
+
+<Snippet
+  lang="json"
+  filename="both-sides.json"
+  code={`// ── Account A (111111111111) — the trust policy on the role ──
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "AWS": "arn:aws:iam::222222222222:role/reporting" },
+    "Action": "sts:AssumeRole",
+    "Condition": {
+      "StringEquals": { "sts:ExternalId": "shared-secret-2026" }
+    }
+  }]
+}
+
+// ── Account B (222222222222) — attached to role/reporting ──
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "sts:AssumeRole",
+    "Resource": "arn:aws:iam::111111111111:role/ReadReports"
+  }]
+}`}
+/>
+
+<Callout type="gotcha">
+Naming a specific role in the trust policy — rather than `:root` — is tighter, and it has a sharp edge: if account B deletes and recreates that role, the principal ARN silently becomes an internal id that no longer matches, and the trust breaks with a confusing error. Delegating to `:root` and letting account B manage its own side is usually more robust.
+</Callout>
+
+## Two ways to grant cross-account access
+
+<Compare
+  columns={['Assume a role in the owning account', 'Resource policy naming the other account']}
+  rows={[
+    { label: 'Credential handover', values: ['None', 'None'] },
+    { label: 'Where the session runs', values: ['In the owning account', 'In the caller’s own account'] },
+    { label: 'Who appears in CloudTrail', values: ['The assumed role, with the source identity', 'The caller’s own principal'] },
+    { label: 'Works for many resources at once', values: ['Yes — the role can carry any permissions', 'One resource per policy'] },
+    { label: 'Caller needs their own permission too', values: ['Yes, to call AssumeRole', 'Yes — cross-account is always an AND'] },
+    { label: 'Good for', values: ['A vendor or team needing ongoing, varied access', 'One bucket, one queue, one key'] },
+  ]}
+  chooseWhen={[
+    'Access spans several resources, or you want the audit trail to sit in the owning account.',
+    'Exactly one resource is being shared and you would rather not maintain a role for it.',
+  ]}
+/>
+
+## Conditions that make a grant end by itself
+
+The best cross-account grant is one nobody has to remember to revoke.
+
+<Snippet
+  lang="json"
+  filename="self-expiring.json"
+  code={`{
+  "Effect": "Allow",
+  "Principal": { "AWS": "arn:aws:iam::222222222222:root" },
+  "Action": "sts:AssumeRole",
+  "Condition": {
+    "StringEquals": { "sts:ExternalId": "engagement-4471" },
+    "DateLessThan": { "aws:CurrentTime": "2026-05-01T00:00:00Z" },
+    "Bool": { "aws:MultiFactorAuthPresent": "true" },
+    "IpAddress": { "aws:SourceIp": ["203.0.113.0/24"] }
+  }
+}`}
+/>
+
+Four conditions, four different failure modes closed: the confused deputy, the forgotten engagement, the stolen laptop, the access from an unexpected network.
+
+<Callout type="security">
+`aws:PrincipalOrgID` is the one condition worth reaching for reflexively inside an organisation. It restricts a resource policy to principals in *your* organisation, so a copy-pasted bucket policy cannot accidentally expose data to an account somebody else controls.
+</Callout>
+
+## Source identity, so the audit trail survives the hop
+
+By default, CloudTrail in the target account records the assumed role and a session name — which a caller can set to anything. `sts:SourceIdentity` makes the original human identity sticky: it cannot be changed by the assumed session, and it propagates through further role chaining.
+
+<Snippet
+  lang="json"
+  filename="source-identity.json"
+  code={`{
+  "Effect": "Allow",
+  "Principal": { "AWS": "arn:aws:iam::222222222222:root" },
+  "Action": ["sts:AssumeRole", "sts:SetSourceIdentity"],
+  "Condition": {
+    "StringLike": { "sts:SourceIdentity": "*@example.com" }
+  }
+}`}
+/>
+
+Without this, "who deleted the production bucket?" ends at a role name that fifty people share.
+
+<Decision
+  question="A monitoring vendor asks for access to your account. They send you a CloudFormation template that creates an IAM user and asks you to email them the access keys. What do you propose instead?"
+  options={[
+    { id: 'a', text: 'A cross-account role with their account as principal and an ExternalId condition' },
+    { id: 'b', text: 'The IAM user as asked, but with keys rotated every 90 days' },
+    { id: 'c', text: 'A resource policy on each resource they need, naming their account' },
+  ]}
+  answer="a"
+  reveal="(b) accepts a credential handover over email and adds a rotation chore that will lapse — the keys are the problem, not their age. (c) genuinely avoids credential handover and does not scale: a monitoring vendor needs read access across many services, and you would be maintaining a policy per resource forever. (a) is the standard pattern, and ExternalId is not optional here: the vendor assumes roles in hundreds of customer accounts, which is exactly the confused deputy setup that condition exists to close. Any vendor who cannot support it is telling you something."
+/>
+
+## The decision this enables
+
+When someone outside your account needs access, you can now design the grant so it never involves a credential, records who really did it, and stops working on a date you chose rather than a date somebody forgot.

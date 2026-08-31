@@ -1,0 +1,105 @@
+---
+slug: global-accelerator
+title: CloudFront or Global Accelerator
+summary: Two services on the same edge network solving different problems, and the three phrases that pick between them.
+estimatedMinutes: 11
+concepts: [global-accelerator, cloudfront, edge-location]
+---
+
+<Diagram id="cloudfront-vs-global-accelerator" />
+
+## The distinction
+
+CloudFront **caches**. A hit never reaches the origin. It speaks HTTP and HTTPS only.
+
+Global Accelerator **does not cache**. Every request reaches an endpoint. What it gives you is two static anycast IP addresses, entry to the AWS backbone at the nearest edge, and health-checked failover between Regions in seconds — for any TCP or UDP protocol.
+
+## The three phrases that decide it
+
+<Compare
+  columns={['The requirement says', 'The answer is', 'Because']}
+  rows={[
+    { label: '"Cache static assets globally"', values: ['CloudFront', 'Caching is the whole point'] },
+    { label: '"A static IP customers can allow-list"', values: ['Global Accelerator', 'CloudFront has no fixed addresses'] },
+    { label: '"Game traffic over UDP"', values: ['Global Accelerator', 'CloudFront is HTTP only'] },
+    { label: '"Fail over between Regions in seconds"', values: ['Global Accelerator', 'DNS failover is bounded by TTL'] },
+    { label: '"Reduce origin load"', values: ['CloudFront', 'Global Accelerator sends everything through'] },
+    { label: '"Block malicious requests at the edge"', values: ['CloudFront', 'WAF attaches to CloudFront, not to Global Accelerator'] },
+  ]}
+  chooseWhen={[
+    'Content is cacheable, or the traffic is HTTP and you want WAF at the edge.',
+    'The protocol is not HTTP, a fixed IP is required, or Region failover must be faster than DNS allows.',
+  ]}
+/>
+
+<Callout type="gotcha">
+"Global Accelerator improves performance" and "CloudFront improves performance" are both true and by different mechanisms. CloudFront avoids the origin entirely on a hit; Global Accelerator always reaches the origin and shortens the path there. If content is cacheable, CloudFront's improvement is far larger.
+</Callout>
+
+## Why DNS failover is not enough sometimes
+
+Route 53 failover changes which address is returned. Resolvers and clients cache the previous answer for the record's TTL, so failover cannot be faster than that — and some clients cache far longer than they should.
+
+Global Accelerator's addresses never change. Failover happens *behind* the anycast IPs, at the network layer, so a client that cached the address still reaches the healthy Region. That is the specific reason it is chosen for seconds-not-minutes recovery objectives.
+
+<Callout type="cost">
+Global Accelerator bills an hourly accelerator charge plus per-GB data transfer premium on top of normal egress. For a workload where CloudFront would serve most requests from cache, it is substantially more expensive for a smaller benefit.
+</Callout>
+
+## They compose
+
+The two are not alternatives in a large architecture:
+
+<Snippet
+  lang="text"
+  filename="composed.txt"
+  code={`example.com          → CloudFront    → S3 + ALB
+                         cacheable web content, WAF at the edge
+
+api.example.com      → CloudFront    → ALB
+                         uncacheable, but edge TLS + backbone + WAF
+
+realtime.example.com → Global        → NLB in two Regions
+                       Accelerator     UDP, static IPs, seconds to fail over
+
+Three hostnames, three requirements, two services. The mistake is
+assuming one of them must be wrong.`}
+/>
+
+## Edge compute
+
+Two ways to run code at the edge, and they are not interchangeable:
+
+<Compare
+  columns={['CloudFront Functions', 'Lambda@Edge']}
+  rows={[
+    { label: 'Runtime', values: ['JavaScript, sub-millisecond', 'Node.js or Python, up to seconds'] },
+    { label: 'Runs at', values: ['Every edge location', 'Regional edge caches'] },
+    { label: 'Network access', values: ['None', 'Yes'] },
+    { label: 'Cost', values: ['About a sixth of Lambda@Edge', 'Higher'] },
+    { label: 'Good for', values: ['Header rewrites, redirects, URL normalisation, cache key manipulation', 'Anything needing a network call — auth lookups, personalisation'] },
+  ]}
+  chooseWhen={[
+    'The logic is a fast transformation of the request or response. Most edge logic is this.',
+    'The logic must call something — a database, an API, an authorisation service.',
+  ]}
+/>
+
+<Callout type="exam">
+A useful CloudFront Functions trick: normalising the cache key. Stripping tracking query parameters and sorting the rest turns dozens of URL variants into one cache entry, which can transform a hit rate at no origin cost.
+</Callout>
+
+<Decision
+  question="A multiplayer game server uses UDP and needs sub-second failover between two Regions. Players' firewalls require a fixed IP allow-list. What do you use?"
+  options={[
+    { id: 'a', text: 'Global Accelerator with NLB endpoints in both Regions' },
+    { id: 'b', text: 'CloudFront with the game servers as custom origins' },
+    { id: 'c', text: 'Route 53 failover routing with a low TTL' },
+  ]}
+  answer="a"
+  reveal="(b) fails immediately on protocol — CloudFront handles HTTP and HTTPS, not UDP. (c) fails on both remaining requirements: DNS failover is bounded by TTL and by clients that cache longer than they should, and the addresses change so there is nothing stable to allow-list. (a) satisfies all three at once: any TCP or UDP protocol, two anycast IPs that never change, and failover behind those addresses in seconds rather than at the DNS layer."
+/>
+
+## The decision this enables
+
+You can pick between the two from one clause — protocol, static IP, failover speed, or cacheability — and you know that using both is normal rather than indecisive.

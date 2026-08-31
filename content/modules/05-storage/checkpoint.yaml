@@ -1,0 +1,16 @@
+module: storage
+title: "Storage — checkpoint"
+passScore: 70
+items:
+  - stor-shape-choice-01
+  - stor-instance-store-02
+  - stor-gp2-burst-03
+  - stor-efs-vs-fsx-05
+  - stor-efs-mount-target-06
+  - stor-lifecycle-design-07
+  - stor-min-duration-08
+  - stor-multipart-waste-09
+  - stor-encryption-choice-10
+  - stor-block-public-access-11
+  - stor-class-order-15
+  - stor-migration-arithmetic-13

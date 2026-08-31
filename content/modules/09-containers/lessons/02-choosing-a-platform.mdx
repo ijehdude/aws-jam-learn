@@ -1,0 +1,103 @@
+---
+slug: choosing-a-platform
+title: ECS, Fargate or EKS
+summary: Three orchestration choices, the one constraint that usually decides between them, and the honest default.
+estimatedMinutes: 12
+concepts: [ecs, eks, fargate, compute-decision]
+---
+
+<Diagram id="container-platform-choice" />
+
+## The question that decides it
+
+Not "which is best" — they all work. The question is **what already constrains you**:
+
+- Already running Kubernetes, or need its ecosystem? **EKS.**
+- Want containers without managing instances? **Fargate.**
+- Dense, steady, cost-sensitive, committed to AWS? **ECS on EC2.**
+
+Everything else is detail.
+
+## ECS on EC2 versus Fargate
+
+<Compare
+  columns={['ECS on EC2', 'ECS on Fargate']}
+  rows={[
+    { label: 'You manage', values: ['Container instances and tasks', 'Tasks'] },
+    { label: 'Billed for', values: ['Instances, whether or not tasks fill them', 'The vCPU and memory each task requests'] },
+    { label: 'Bin packing', values: ['Yours — can be very dense', 'One allocation per task'] },
+    { label: 'Cost at high steady utilisation', values: ['Cheaper, especially with Spot', 'More per unit'] },
+    { label: 'Cost at low or spiky utilisation', values: ['You pay for idle instances', 'You pay for running tasks'] },
+    { label: 'GPU, special instance types', values: ['Available', 'Not available'] },
+    { label: 'Host-level daemons', values: ['Possible', 'No host to run them on'] },
+  ]}
+  chooseWhen={[
+    'Utilisation is high and steady enough that dense packing pays for the operational work.',
+    'The default. Containers without instances, billed for what runs.',
+  ]}
+/>
+
+<Callout type="cost">
+Fargate's premium per vCPU-hour is real and frequently smaller than the cost of the instances a team over-provisions to be safe. Compare Fargate against your *actual* utilisation, not against a theoretically perfectly packed cluster.
+</Callout>
+
+## When EKS is right
+
+EKS is right when the answer is about the **organisation**, not the workload:
+
+- Kubernetes is already the standard and teams have the skills.
+- You need the ecosystem — operators, a service mesh, Helm charts a vendor ships.
+- Workloads must be portable across clouds or to on-premises, and that is a real requirement rather than an aspiration.
+
+It is the wrong answer when a team picks it because it is what they read about. Kubernetes has a large concept surface, an upgrade cadence you must keep up with, and a control plane charge. For twelve services and no platform engineers, it is a lot of machinery.
+
+<Callout type="exam">
+"Existing Kubernetes workloads", "portability across environments" or "Helm charts" point at EKS. "Minimal operational overhead" and "no infrastructure to manage" point at Fargate. "Cost-optimised at high utilisation" or "GPU" point at ECS on EC2.
+</Callout>
+
+## Capacity providers
+
+ECS capacity providers let one service run across On-Demand and Spot with a defined split — an On-Demand base for guaranteed capacity and the remainder on Spot for the discount. It is the same mixed-instances idea as Auto Scaling, applied to tasks.
+
+<Snippet
+  lang="yaml"
+  filename="capacity-strategy.yaml"
+  code={`Service:
+  Type: AWS::ECS::Service
+  Properties:
+    CapacityProviderStrategy:
+      # Four tasks always on guaranteed capacity...
+      - CapacityProvider: FARGATE
+        Base: 4
+        Weight: 1
+      # ...and everything above that on Spot, at a large discount.
+      # A reclamation degrades throughput rather than removing the service.
+      - CapacityProvider: FARGATE_SPOT
+        Weight: 4
+    DeploymentConfiguration:
+      # Never drop below the running count during a deploy.
+      MinimumHealthyPercent: 100
+      MaximumPercent: 200
+      DeploymentCircuitBreaker:
+        Enable: true
+        Rollback: true   # a failing deploy reverts itself`}
+/>
+
+<Callout type="security">
+`DeploymentCircuitBreaker` with rollback is the setting that turns a bad deploy from an incident into a non-event. Without it, ECS will keep trying to start a broken task definition indefinitely while the old tasks drain away.
+</Callout>
+
+<Decision
+  question="A team of four runs eight containerised services with modest, spiky traffic and no platform engineers. Which platform?"
+  options={[
+    { id: 'a', text: 'ECS on Fargate' },
+    { id: 'b', text: 'EKS with managed node groups' },
+    { id: 'c', text: 'ECS on EC2 with a Savings Plan' },
+  ]}
+  answer="a"
+  reveal="(b) hands four people a control plane charge, an upgrade cadence and a large concept surface to serve eight services — that is the organisation choosing Kubernetes, and this organisation has not. (c) is cheaper per unit at high steady utilisation, which 'modest and spiky' explicitly is not, and it adds a cluster of instances to patch and right-size. (a) fits the constraints as stated: no instances, billed for running tasks, and the density penalty is irrelevant at this size. Revisit it if utilisation ever becomes high and steady."
+/>
+
+## The decision this enables
+
+You can pick a container platform from one sentence about the team and the traffic, rather than from a feature comparison — and you can say what would have to change for the answer to change.

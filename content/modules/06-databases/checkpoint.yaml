@@ -1,0 +1,16 @@
+module: databases
+title: "Database Services — checkpoint"
+passScore: 70
+items:
+  - db-multiaz-vs-replica-01
+  - db-multiaz-connections-02
+  - db-replica-lag-03
+  - db-aurora-endpoint-04
+  - db-hot-partition-05
+  - db-partition-limit-06
+  - db-gsi-vs-lsi-07
+  - db-gsi-throttle-08
+  - db-service-choice-10
+  - db-cache-vs-replica-12
+  - db-migration-order-14
+  - db-rpo-replica-18

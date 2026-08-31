@@ -1,0 +1,100 @@
+---
+slug: rpo-and-rto
+title: RPO and RTO
+summary: Two numbers that decide the entire disaster recovery design, and why they are business decisions rather than technical ones.
+estimatedMinutes: 11
+concepts: [rpo-rto, dr-strategy]
+---
+
+Every disaster recovery conversation should start with two numbers, and most start with a service name instead.
+
+## The two numbers
+
+**RPO — recovery point objective.** How much data may be lost, expressed as time. An RPO of one hour means losing up to an hour of the most recent work is acceptable.
+
+**RTO — recovery time objective.** How long recovery may take. An RTO of four hours means being down for four hours is acceptable, and being down for five is not.
+
+<Snippet
+  lang="text"
+  filename="rpo-rto.txt"
+  code={`                    disaster
+                        │
+  ──────────────────────┼──────────────────────────▶ time
+        │               │                    │
+   last backup      failure              service restored
+        │               │                    │
+        └──── RPO ──────┘                    │
+        data lost                            │
+                        └────── RTO ─────────┘
+                             downtime
+
+RPO is measured backwards from the failure — how much you lose.
+RTO is measured forwards — how long you are down.
+They are independent: an hourly backup restored in a day is
+RPO 1 hour, RTO 24 hours.`}
+/>
+
+<Callout type="gotcha">
+The two are constantly conflated. "We back up every hour so we can recover in an hour" merges them — hourly backups set the RPO and say nothing about how long a restore takes. On a large database the restore is frequently the longer number by an order of magnitude.
+</Callout>
+
+## They are business decisions
+
+An architect cannot choose these. The question is "what does an hour of downtime cost, and what does losing an hour of data cost?", and the answers come from the business.
+
+The useful conversation is a trade, not a request:
+
+<Compare
+  columns={['If the answer is', 'The strategy is', 'The cost is roughly']}
+  rows={[
+    { label: 'RTO 24h, RPO 24h', values: ['Backup and restore', 'Storage only'] },
+    { label: 'RTO 4h, RPO 1h', values: ['Backup and restore, or pilot light', 'Storage plus minimal standby'] },
+    { label: 'RTO 30m, RPO 5m', values: ['Pilot light or warm standby', 'A scaled-down second environment'] },
+    { label: 'RTO 5m, RPO seconds', values: ['Warm standby', 'A meaningful second environment'] },
+    { label: 'RTO ~0, RPO ~0', values: ['Multi-site active-active', 'Roughly double, plus permanent operational tax'] },
+  ]}
+  chooseWhen={[
+    'Ask what downtime costs per hour. The answer picks the row.',
+    'If the business cannot say, they are asking for the cheapest row until they can.',
+  ]}
+/>
+
+<Callout type="cost">
+Ask "what would an hour of downtime cost?" before designing anything. A team that cannot answer is not ready to spend on multi-Region, and the exercise of answering usually reveals the requirement is looser than the initial ask.
+</Callout>
+
+## Different tiers, different numbers
+
+A common mistake is one RPO and RTO for a whole system. In practice the tiers differ:
+
+- **Payments** — RPO seconds, RTO minutes. Losing a transaction is a real financial and regulatory problem.
+- **The product catalogue** — RPO hours, RTO hours. It changes slowly and can be rebuilt.
+- **Analytics** — RPO a day, RTO days. Nobody notices immediately.
+
+Designing every tier to the strictest requirement is how disaster recovery budgets get spent on things that did not need them.
+
+## What the numbers do not cover
+
+RPO and RTO describe a *disaster*. They say nothing about the far more common failures:
+
+- **A single zone failing** — handled by Multi-AZ, which is not disaster recovery.
+- **Accidental deletion** — handled by versioning, snapshots and retention.
+- **A bad deployment** — handled by rollback.
+- **Data corruption replicated to the standby** — handled by point-in-time recovery, which replication actively works against.
+
+That last one matters. Replication faithfully copies corruption. A design with replication and no backups protects against infrastructure failure and not against a bad migration script.
+
+<Decision
+  question="A team runs a Multi-AZ RDS database with a cross-Region read replica. A migration script corrupts a table at 09:00 and is noticed at 11:00. What recovers the data?"
+  options={[
+    { id: 'a', text: 'Failing over to the cross-Region replica' },
+    { id: 'b', text: 'Point-in-time recovery to 08:59' },
+    { id: 'c', text: 'Promoting the Multi-AZ standby' },
+  ]}
+  answer="b"
+  reveal="(a) and (c) are the reflexes, and both replicate the corruption — the standby is synchronous so it has the bad data immediately, and the replica has it within seconds. Neither is a recovery mechanism for a logical error. (b) is: automated backups plus transaction logs let you restore to any second in the retention window, so 08:59 is a database without the corruption. This is the distinction that matters — replication protects against infrastructure failure, backups protect against mistakes."
+/>
+
+## The decision this enables
+
+You can start a disaster recovery conversation with the only two questions that matter, and you know that Multi-AZ, replication and backups protect against three different things.

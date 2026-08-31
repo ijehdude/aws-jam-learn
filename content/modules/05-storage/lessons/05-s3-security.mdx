@@ -1,0 +1,121 @@
+---
+slug: s3-security
+title: S3 security
+summary: Who holds the key, which control actually decides access, and why "the bucket policy looks right" is rarely the whole story.
+estimatedMinutes: 12
+concepts: [s3-encryption, s3-access-control, s3-versioning, resource-policy]
+---
+
+S3 has more access-control mechanisms than any other AWS service, and they interact. Knowing which one is deciding is most of the skill.
+
+## Encryption: who holds the key
+
+<Compare
+  columns={['SSE-S3', 'SSE-KMS', 'SSE-C', 'Client-side']}
+  rows={[
+    { label: 'Key held by', values: ['AWS, invisibly', 'AWS KMS, under your key policy', 'You, sent with every request', 'You, entirely'] },
+    { label: 'Access audit', values: ['S3 access logs only', 'CloudTrail records every key use', 'None from AWS', 'None from AWS'] },
+    { label: 'Can revoke access to data', values: ['No', 'Yes — change the key policy', 'By not sending the key', 'Yes'] },
+    { label: 'Cost', values: ['Free', 'Per KMS request; bucket keys cut this sharply', 'Free', 'Free'] },
+    { label: 'Extra failure mode', values: ['None', 'KMS throttling on very high request rates', 'Lose the key, lose the data', 'Same'] },
+  ]}
+  chooseWhen={[
+    'The default. New objects get it automatically and it costs nothing.',
+    'You need an audit trail of decryption, or the ability to revoke access by policy rather than by object.',
+    'A compliance regime requires the key never to reside in AWS at all.',
+    'The data must be unreadable to AWS itself.',
+  ]}
+/>
+
+<Callout type="cost">
+SSE-KMS charges per request, and a bucket serving millions of objects can generate a surprising KMS bill. **S3 Bucket Keys** reduce KMS calls by up to 99% by deriving a bucket-level key — one setting, and it should be on for any high-volume KMS-encrypted bucket.
+</Callout>
+
+<Callout type="security">
+Encryption at rest protects against someone obtaining the physical media or reading the raw storage. It does nothing about an over-permissive bucket policy. The overwhelming majority of S3 data exposures are access-control failures on correctly encrypted buckets.
+</Callout>
+
+## What actually decides access
+
+Five things can be involved. In order of how often they are the answer:
+
+1. **Block Public Access** — an account and bucket-level override that wins over everything. If it is on, no policy or ACL can make an object public.
+2. **Bucket policy** — the resource-based policy. This is where deliberate sharing lives.
+3. **IAM identity policy** — what the caller is allowed to do.
+4. **Object ownership / ACLs** — the legacy mechanism, disabled by default on new buckets and best left that way.
+5. **VPC endpoint policy** — if access arrives through a gateway endpoint, that policy applies too.
+
+<Snippet
+  lang="json"
+  filename="bucket-policy.json"
+  code={`{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyUnencryptedTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::reports-eu",
+        "arn:aws:s3:::reports-eu/*"
+      ],
+      "Condition": { "Bool": { "aws:SecureTransport": "false" } }
+    },
+    {
+      "Sid": "OnlyFromMyOrganization",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::reports-eu/*",
+      "Condition": {
+        "StringNotEquals": { "aws:PrincipalOrgID": "o-abc123xyz" }
+      }
+    }
+  ]
+}`}
+/>
+
+Both statements are denies, which is deliberate: a guardrail should hold regardless of what someone attaches later. `aws:PrincipalOrgID` is the single most useful condition on a bucket policy — it means a copy-pasted policy cannot accidentally expose data to an account somebody else controls.
+
+<Callout type="gotcha">
+Both ARN forms appear in the first statement. `arn:aws:s3:::reports-eu` is the bucket, `arn:aws:s3:::reports-eu/*` is the objects. A deny that lists only one leaves the other reachable — and this is exactly the mistake that turns a well-intentioned guardrail into a false sense of security.
+</Callout>
+
+## Making deletion recoverable
+
+Versioning keeps every version of an object. A delete writes a **delete marker** rather than removing data, so the previous version is still there.
+
+**MFA Delete** goes further: permanently deleting a version or disabling versioning requires an MFA token. It can only be enabled by the root user, using the CLI, which is deliberate friction.
+
+**Object Lock** is the compliance-grade version: write-once-read-many, with a retention period that in Compliance mode not even the root user can shorten. That is what a regulator means by immutable.
+
+<Compare
+  columns={['Versioning', 'MFA Delete', 'Object Lock (Compliance)']}
+  rows={[
+    { label: 'Protects against', values: ['Accidental overwrite and delete', 'Deliberate deletion by a compromised credential', 'Deletion by anyone, including root'] },
+    { label: 'Reversible by an admin', values: ['Yes', 'With MFA', 'No, until retention expires'] },
+    { label: 'Enable later', values: ['Yes', 'Yes', 'Only at bucket creation'] },
+    { label: 'Cost impact', values: ['Every version is billed', 'None', 'You cannot delete early to save money'] },
+  ]}
+  chooseWhen={[
+    'Always. It is the baseline that makes a mistake survivable.',
+    'The bucket holds something whose deletion would be an incident.',
+    'A regulator requires immutability and you can live with being unable to delete.'
+  ]}
+/>
+
+<Decision
+  question="An auditor asks you to prove that a specific S3 bucket cannot be read by anyone outside the organisation. Which check gives the strongest answer?"
+  options={[
+    { id: 'a', text: 'Show that Block Public Access is enabled on the bucket' },
+    { id: 'b', text: 'Run IAM Access Analyzer and show no external-access findings for it' },
+    { id: 'c', text: 'Show that all objects are encrypted with SSE-KMS' },
+  ]}
+  answer="b"
+  reveal="(c) answers a different question — encryption governs how data is stored, not who may call GetObject, and a KMS-encrypted bucket can be perfectly readable by a stranger. (a) is necessary and only covers *anonymous* public access; a bucket policy granting a specific external account is not public and is not blocked by it. (b) is the strongest evidence: Access Analyzer evaluates the bucket policy, ACLs and access points together and reports every principal outside the account or organisation that could reach it — which is exactly the auditor's question, answered by analysis rather than by assertion."
+/>
+
+## The decision this enables
+
+For any S3 access question you can now name the five mechanisms and check them in order — and you know that Block Public Access covers anonymous access only, which is the gap most people assume it closes.

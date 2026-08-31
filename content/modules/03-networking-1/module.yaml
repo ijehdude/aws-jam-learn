@@ -1,0 +1,33 @@
+slug: networking-1
+number: 3
+title: "Networking, Part 1"
+frame: >
+  Your company's new payments service must never be reachable from the
+  public internet, but it needs to pull security patches nightly. You have
+  one VPC and a 30-minute deployment window.
+estimatedMinutes: 75
+objectives:
+  - Choose a VPC CIDR that won't collide with on-prem or future peers
+  - Decide subnet tiering for a multi-tier app
+  - Explain when a NACL is the right tool and when a security group is
+  - Predict whether a given route table makes a subnet public or private
+  - Size subnets against AWS's five reserved addresses and real growth
+domains: [secure, resilient]
+concepts:
+  - cidr
+  - address-planning
+  - vpc
+  - vpc-quota
+  - subnet
+  - availability-zone
+  - reserved-addresses
+  - public-subnet
+  - private-subnet
+  - route-table
+  - igw
+  - nat-gateway
+  - nacl
+  - security-group
+  - sg-referencing
+  - multi-tier-vpc
+prerequisites: [fundamentals]

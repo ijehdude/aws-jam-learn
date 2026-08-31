@@ -1,0 +1,333 @@
+module: account-security
+title: "Policy Forensics"
+intro: >
+  Six policies, each from a real-shaped situation. For every one, work out what
+  it actually permits before you look at what it was meant to permit. This is
+  the skill that separates people who can read IAM from people who edit it
+  until the error goes away.
+estimatedMinutes: 25
+
+steps:
+  - id: brief
+    kind: instruction
+    title: How to read a policy
+    body: >
+      Five things, in this order. What is the Effect — deny beats everything.
+      Is there a Principal — if so this is a resource policy and the question
+      is who, not what. Which exact Actions. Which exact Resources, and note
+      whether a bucket ARN and an object ARN are both present. And finally the
+      Conditions, which are where the real scope usually lives.
+    expected: >
+      Effect, Principal, Action, Resource, Condition. Read them in that order
+      and the answer falls out; read them in any other order and you will
+      convince yourself of something.
+
+  - id: bucket-vs-object
+    kind: inspect
+    title: The download-but-not-browse policy
+    body: >
+      A team reports they can download a file from the reports bucket if they
+      know its exact key, but the console shows access denied when they open
+      the bucket. Here is the policy attached to their role.
+    artifact:
+      lang: json
+      content: |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:ListBucket"],
+            "Resource": "arn:aws:s3:::reports-eu/*"
+          }]
+        }
+    question: What is wrong with it?
+    options:
+      - id: a
+        text: "ListBucket acts on the bucket, which is a different ARN — arn:aws:s3:::reports-eu with no /*"
+        correct: true
+        correction: >
+          Exactly. In S3 the bucket and its objects are separate resources.
+          Bucket-level actions need arn:aws:s3:::reports-eu; object-level
+          actions need arn:aws:s3:::reports-eu/*. The policy needs both ARNs,
+          and ideally splits into two statements so each action sits with the
+          resource it acts on.
+      - id: b
+        text: "s3:ListAllMyBuckets is missing"
+        correct: false
+        correction: >
+          That permission enumerates buckets in the account — it is what makes
+          the S3 console home page non-empty. It is unrelated to listing the
+          objects inside a bucket you already know the name of.
+      - id: c
+        text: "The policy needs a Condition with s3:prefix"
+        correct: false
+        correction: >
+          s3:prefix narrows which keys may be listed. It cannot grant a
+          permission the Resource element never included — you cannot condition
+          your way into a resource that is not there.
+      - id: d
+        text: "GetObject and ListBucket cannot appear in the same statement"
+        correct: false
+        correction: >
+          They can. Putting them in separate statements is good practice
+          precisely because they need different resources, but the syntax is
+          not the problem here.
+
+  - id: notprincipal-trap
+    kind: inspect
+    title: The bucket policy that does nothing
+    body: >
+      A team wanted to allow one role and block everyone else. They wrote this
+      bucket policy and report that other roles can still read the bucket.
+    artifact:
+      lang: json
+      content: |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Sid": "OnlyTheReportingRole",
+            "Effect": "Allow",
+            "NotPrincipal": {
+              "AWS": "arn:aws:iam::111111111111:role/reporting"
+            },
+            "Action": "s3:GetObject",
+            "Resource": "arn:aws:s3:::reports-eu/*"
+          }]
+        }
+    question: What does this policy actually do?
+    options:
+      - id: a
+        text: "It allows GetObject to every principal except the reporting role — the opposite of the intent"
+        correct: true
+        correction: >
+          Right, and it is worse than a no-op. NotPrincipal with Effect Allow
+          grants to everyone *not* listed. The intent — only this role — is
+          expressed by a plain Allow with Principal, and if you want to exclude,
+          you use Deny with NotPrincipal. NotPrincipal is notoriously
+          error-prone; most policies that use it should not.
+      - id: b
+        text: "Nothing — NotPrincipal is ignored in bucket policies"
+        correct: false
+        correction: >
+          It is honoured, which is the problem. A policy that did nothing would
+          be far safer than this one.
+      - id: c
+        text: "It allows only the reporting role, and the other access is coming from an identity policy"
+        correct: false
+        correction: >
+          That would be the effect of Principal rather than NotPrincipal. The
+          "Not" inverts the set, and it is easy to read straight past.
+      - id: d
+        text: "It denies GetObject to the reporting role"
+        correct: false
+        correction: >
+          The Effect is Allow, not Deny. NotPrincipal changes who the statement
+          applies to; it does not change the effect.
+
+  - id: passrole
+    kind: choice
+    title: The PassRole request
+    body: >
+      A team asks for iam:PassRole on Resource "*" so they can attach execution
+      roles to their Lambda functions. They have no other IAM permissions. What
+      do you grant?
+    options:
+      - id: a
+        text: "PassRole scoped to a role path they cannot write to, with an iam:PassedToService condition"
+        correct: true
+        correction: >
+          Right. PassRole on "*" would let them attach an existing privileged
+          role to code they control and run as it — full escalation without a
+          single iam:Create call. Scoping Resource to arn:aws:iam::*:role/app/*
+          and adding Condition StringEquals iam:PassedToService
+          lambda.amazonaws.com keeps it self-service and safe.
+      - id: b
+        text: "PassRole on * — it grants nothing without iam:CreateRole"
+        correct: false
+        correction: >
+          This is the most common and most expensive misreading of PassRole. It
+          is dangerous precisely because it uses roles that already exist;
+          creating one is not required.
+      - id: c
+        text: "Nothing — the platform team attaches roles on request"
+        correct: false
+        correction: >
+          Safe, and it reinstates the ticket the requirement was trying to
+          remove. There is a scoped grant that is both safe and self-service.
+      - id: d
+        text: "PassRole on * with a condition requiring MFA"
+        correct: false
+        correction: >
+          MFA proves who is calling. It says nothing about which role they may
+          pass, which is the actual exposure.
+
+  - id: scp-region
+    kind: inspect
+    title: The Region guardrail that broke IAM
+    body: >
+      This SCP was applied to the Production OU. Within an hour, teams reported
+      they could no longer create IAM roles or update Route 53 records.
+    artifact:
+      lang: json
+      content: |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Sid": "RegionRestriction",
+            "Effect": "Deny",
+            "Action": "*",
+            "Resource": "*",
+            "Condition": {
+              "StringNotEquals": {
+                "aws:RequestedRegion": ["eu-west-1", "eu-central-1"]
+              }
+            }
+          }]
+        }
+    question: Why did IAM and Route 53 stop working?
+    options:
+      - id: a
+        text: "Global services are called through a Region endpoint, usually us-east-1, so the deny catches them"
+        correct: true
+        correction: >
+          Exactly. IAM, Route 53, CloudFront, Organizations, Support and STS are
+          global, but their API calls still carry a Region — normally
+          us-east-1. The fix is NotAction listing those services, so the Region
+          restriction applies to everything else. This is the classic first-week
+          Organizations outage.
+      - id: b
+        text: "SCPs cannot restrict IAM actions, so the policy is invalid"
+        correct: false
+        correction: >
+          SCPs restrict IAM like any other service. That is exactly why this one
+          worked, in the sense of doing what it said.
+      - id: c
+        text: "The SCP should have been attached to the root instead of the OU"
+        correct: false
+        correction: >
+          Attachment point decides which accounts are affected, not which
+          actions are caught. Moving it to the root would break more accounts,
+          not fewer.
+      - id: d
+        text: "aws:RequestedRegion is not a valid condition key in SCPs"
+        correct: false
+        correction: >
+          It is valid and widely used. Its working correctly is what caused the
+          outage.
+
+  - id: trust-policy
+    kind: inspect
+    title: The trust policy that trusts too much
+    body: >
+      A vendor supplied this trust policy for the role you are creating in your
+      account. Read it before deciding whether to apply it.
+    artifact:
+      lang: json
+      content: |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "AWS": "arn:aws:iam::999999999999:root" },
+            "Action": "sts:AssumeRole"
+          }]
+        }
+    question: What should you require before applying it?
+    options:
+      - id: a
+        text: "An sts:ExternalId condition, because the vendor assumes roles in many customers' accounts"
+        correct: true
+        correction: >
+          Right. This is the confused deputy setup exactly: the vendor holds
+          roles across hundreds of customers, and anyone who learns your role
+          ARN could ask the vendor to act against it while pretending to be
+          another customer. ExternalId is a value agreed out of band that only
+          you and the vendor know. A vendor who cannot support it is telling you
+          something about their engineering.
+      - id: b
+        text: "Nothing — naming a specific account is already sufficiently restrictive"
+        correct: false
+        correction: >
+          It restricts which account, not which of that account's requests. The
+          vendor's own systems are the deputy that can be confused.
+      - id: c
+        text: "Change :root to a specific role ARN in the vendor's account"
+        correct: false
+        correction: >
+          Tighter in principle and brittle in practice — if the vendor recreates
+          that role the ARN silently stops matching and the trust breaks. It is
+          also not the control that addresses the confused deputy.
+      - id: d
+        text: "Require MFA with aws:MultiFactorAuthPresent"
+        correct: false
+        correction: >
+          The vendor is an automated system with no human at a keyboard, so
+          there is no MFA to present. This condition would simply break the
+          integration.
+
+  - id: takeaway
+    kind: takeaway
+    title: What to keep
+    body: >
+      Five patterns worth carrying: bucket and object ARNs are different
+      resources; NotPrincipal with Allow inverts the set; PassRole is an
+      escalation path; Region SCPs need a global-service exemption; and any
+      third-party trust policy without ExternalId is unfinished. Below is a
+      baseline you can start an account from.
+    snippet:
+      lang: json
+      filename: baseline-guardrails.json
+      content: |
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyLeavingTheOrganization",
+              "Effect": "Deny",
+              "Action": ["organizations:LeaveOrganization"],
+              "Resource": "*"
+            },
+            {
+              "Sid": "ProtectTheAuditTrail",
+              "Effect": "Deny",
+              "Action": [
+                "cloudtrail:StopLogging",
+                "cloudtrail:DeleteTrail",
+                "config:DeleteConfigurationRecorder",
+                "guardduty:DeleteDetector"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "RegionRestrictionWithGlobalServiceExemption",
+              "Effect": "Deny",
+              "NotAction": [
+                "iam:*", "organizations:*", "route53:*",
+                "cloudfront:*", "support:*", "sts:*",
+                "budgets:*", "waf:*", "shield:*"
+              ],
+              "Resource": "*",
+              "Condition": {
+                "StringNotEquals": {
+                  "aws:RequestedRegion": ["eu-west-1", "eu-central-1"]
+                }
+              }
+            },
+            {
+              "Sid": "RequireEncryptedVolumes",
+              "Effect": "Deny",
+              "Action": "ec2:CreateVolume",
+              "Resource": "*",
+              "Condition": { "Bool": { "ec2:Encrypted": "false" } }
+            },
+            {
+              "Sid": "DenyRootUserOutsideBreakGlass",
+              "Effect": "Deny",
+              "Action": "*",
+              "Resource": "*",
+              "Condition": {
+                "StringLike": { "aws:PrincipalArn": "arn:aws:iam::*:root" }
+              }
+            }
+          ]
+        }

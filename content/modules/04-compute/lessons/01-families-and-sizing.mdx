@@ -1,0 +1,114 @@
+---
+slug: families-and-sizing
+title: Instance families and sizing
+summary: How to read an instance type name, what each family is actually buying you, and why burstable instances behave differently under sustained load.
+estimatedMinutes: 12
+concepts: [ec2-family, instance-sizing, burstable]
+---
+
+An instance type name is not arbitrary. `m7g.2xlarge` tells you the family, the generation, the processor, and the size, in that order — and once you can read it, the catalogue stops being a list to memorise.
+
+## Reading the name
+
+<Snippet
+  lang="text"
+  filename="anatomy.txt"
+  code={`   m      7      g      .      2xlarge
+   │      │      │             │
+   │      │      │             └─ size: how many vCPUs and how much memory
+   │      │      └─ attributes: g = Graviton (ARM), i = Intel, a = AMD,
+   │      │                     d = local NVMe, n = extra network
+   │      └─ generation: higher is newer, usually faster and cheaper per unit
+   └─ family: what ratio you are buying`}
+/>
+
+## What each family is buying
+
+<Compare
+  columns={['Family', 'Ratio', 'Reach for it when']}
+  rows={[
+    { label: 'T — burstable', values: ['Variable', 'Low average CPU with occasional spikes — dev boxes, small services'] },
+    { label: 'M — general purpose', values: ['4 GB per vCPU', 'You genuinely do not know yet, or the load is balanced'] },
+    { label: 'C — compute optimised', values: ['2 GB per vCPU', 'CPU is the bottleneck — encoding, simulation, busy web tiers'] },
+    { label: 'R / X — memory optimised', values: ['8-32 GB per vCPU', 'Working set must be in RAM — caches, in-memory databases'] },
+    { label: 'I / D — storage optimised', values: ['Local NVMe', 'IOPS-hungry local storage — search indexes, NoSQL nodes'] },
+    { label: 'P / G / Inf — accelerated', values: ['GPU or custom silicon', 'Training, inference, rendering'] },
+  ]}
+  chooseWhen={[
+    'Pick M when you have no data. It is the family you can move away from in either direction.',
+    'Move to C or R once you have measured which resource actually runs out first.',
+  ]}
+/>
+
+<Callout type="cost">
+Graviton instances — the `g` suffix — are typically 20% cheaper than the equivalent x86 for better performance, and most interpreted and containerised workloads move with a rebuild. If a cost review needs one easy win, this is usually it.
+</Callout>
+
+## Burstable instances are a different contract
+
+T-family instances do not give you a fixed share of a CPU. They earn **CPU credits** while running below a baseline and spend them when running above it. Run out of credits and the instance is throttled to the baseline — hard.
+
+<Compare
+  columns={['T-family (burstable)', 'M-family (fixed)']}
+  rows={[
+    { label: 'CPU you get', values: ['A baseline, plus credits you have banked', 'A fixed share, always'] },
+    { label: 'Cost at low usage', values: ['Much cheaper', 'You pay for capacity you are not using'] },
+    { label: 'Behaviour at sustained 100%', values: ['Throttled to baseline once credits run out', 'Runs at 100%'] },
+    { label: 'Unlimited mode', values: ['Bursts beyond credits, billed extra', 'Not applicable'] },
+    { label: 'Predictability', values: ['Depends on recent history', 'Total'] },
+  ]}
+  chooseWhen={[
+    'Average CPU is genuinely low and spikes are short — the majority of small services and every dev box.',
+    'The workload sustains meaningful CPU, or an unpredictable slowdown would be an incident.',
+  ]}
+/>
+
+<Callout type="gotcha">
+The classic T-family incident: a service runs happily for weeks, traffic doubles, credits drain over a few hours, and the instance is throttled to 20% of a core. CPU utilisation looks *fine* in CloudWatch because the instance is genuinely using all it is allowed. The metric to alarm on is `CPUCreditBalance`, not `CPUUtilization`.
+</Callout>
+
+## Right-sizing from evidence
+
+Most over-provisioning is not a decision. It is the first guess, never revisited.
+
+The data you need is already there:
+
+<Snippet
+  lang="bash"
+  filename="right-size.sh"
+  code={`# What did this instance actually use over the last fortnight?
+aws cloudwatch get-metric-statistics \\
+  --namespace AWS/EC2 --metric-name CPUUtilization \\
+  --dimensions Name=InstanceId,Value=i-0abc123 \\
+  --start-time "$(date -u -v-14d +%Y-%m-%dT%H:%M:%SZ)" \\
+  --end-time   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \\
+  --period 3600 --statistics Average Maximum
+
+# Memory is NOT in the default metric set — it needs the CloudWatch agent.
+# An instance sized on CPU alone is sized on half the evidence.
+
+# Compute Optimizer does this analysis across the account for you.
+aws compute-optimizer get-ec2-instance-recommendations \\
+  --query 'instanceRecommendations[?finding==\`Overprovisioned\`].[instanceArn,currentInstanceType,recommendationOptions[0].instanceType]'`}
+/>
+
+The rule that keeps you honest: **size to the p95 of observed usage, not to the peak and not to the average.** The peak is usually one anomalous minute; the average hides the shape entirely.
+
+<Callout type="exam">
+"The application is memory-bound" points at R-family. "CPU-bound" points at C. "The workload is unpredictable and mostly idle" points away from EC2 altogether. Exam questions telegraph the bottleneck in one clause.
+</Callout>
+
+<Decision
+  question="A t3.medium web server shows 25% average CPU and users report intermittent severe slowness during busy afternoons. What is the most likely cause?"
+  options={[
+    { id: 'a', text: 'The instance is undersized and needs more vCPUs' },
+    { id: 'b', text: 'CPU credits are exhausted, so the instance is throttled to its baseline' },
+    { id: 'c', text: 'The EBS volume has run out of burst credits' },
+  ]}
+  answer="b"
+  reveal="(a) is the reflex and it does not fit the evidence: 25% average CPU is not an undersized instance by that metric — which is exactly why this incident is so confusing. (c) is a genuinely good instinct and produces the same shape of symptom, so it is worth checking second; gp2 volumes have a burst bucket that behaves identically. But the tell here is the T-family instance: once CPUCreditBalance hits zero the instance is capped at its baseline, and CPUUtilization looks healthy because it is using everything it is allowed to. Alarm on the credit balance, then either move to T-unlimited or leave the burstable family entirely."
+/>
+
+## The decision this enables
+
+Given a workload, you can now name which resource is the bottleneck, choose the family that buys that resource cheaply, and defend the size with p95 data rather than a memory of what the last one was.

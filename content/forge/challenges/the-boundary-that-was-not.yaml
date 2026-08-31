@@ -1,0 +1,264 @@
+id: the-boundary-that-was-not
+title: "The boundary that was not"
+domain: secure
+difficulty: medium
+brief: >
+  Your company runs eleven AWS accounts under one organisation. An internal
+  audit has found that a developer in the sandbox account created an IAM user,
+  attached AdministratorAccess, and used it to spin up resources in a region
+  the company does not operate in. Nobody noticed for six weeks. You have been
+  asked to design the guardrails, not to punish the developer.
+timeLimitSeconds: 1200
+concepts: [organizations, scp, permission-boundary, identity-center, cloudtrail, least-privilege]
+modules: [account-security, automation]
+
+tasks:
+  - id: the-right-lever
+    prompt: >
+      You want "nobody in the sandbox account can operate outside eu-west-1 and
+      us-east-1, including the account's own administrators". Which control
+      does that?
+    points: 15
+    options:
+      - id: a
+        text: "A service control policy on the sandbox OU denying actions outside those regions"
+        correct: true
+        why: >
+          An SCP is the only control that constrains the account root and every
+          administrator in it, because it is applied by the organisation rather
+          than by the account. It sets the ceiling; nothing inside the account
+          can raise it.
+      - id: b
+        text: "A permission boundary attached to every principal in the sandbox account"
+        correct: false
+        why: >
+          Boundaries constrain the principals they are attached to, and an
+          account administrator can create a principal without one. The control
+          depends on the very people it is meant to constrain.
+        constraint_flip: >
+          Boundaries are the right tool one level down: they are how you let a
+          developer create roles safely, by requiring that every role they
+          create carries the boundary.
+      - id: c
+        text: "An IAM policy with a region condition attached to the developer group"
+        correct: false
+        why: >
+          It governs one group in one account and is removable by anyone with
+          IAM write access there — which the developer had.
+        constraint_flip: >
+          A region condition on a group is entirely appropriate as the
+          day-to-day guardrail in an account whose IAM permissions are already
+          tightly held.
+      - id: d
+        text: "A CloudTrail alarm on CreateUser and on API calls in unexpected regions"
+        correct: false
+        why: >
+          Detection, not prevention. It shortens six weeks to six minutes and
+          still lets the action happen.
+        constraint_flip: >
+          It is the correct answer when the action must remain possible — a
+          break-glass path you want to know about rather than block.
+    hints:
+      - text: >
+          The requirement contains the words "including the account's own
+          administrators". Only one control survives that.
+    debrief: >
+      SCPs set the maximum available permissions for an account. They never
+      grant anything, and nothing inside the account can exceed them —
+      including root.
+
+  - id: the-scp-shape
+    prompt: >
+      Here is the draft SCP. What breaks when you attach it?
+    artifact:
+      label: "Draft SCP"
+      lang: json
+      content: |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Deny",
+            "Action": "*",
+            "Resource": "*",
+            "Condition": {
+              "StringNotEquals": {
+                "aws:RequestedRegion": ["eu-west-1", "us-east-1"]
+              }
+            }
+          }]
+        }
+    points: 15
+    options:
+      - id: a
+        text: "Nothing important — but it must exempt the global services whose endpoints live in us-east-1 by name, or IAM, Organizations, CloudFront and Route 53 calls will be denied"
+        correct: true
+        why: >
+          Global services are evaluated against the region their endpoint sits
+          in, and several report a region the deny will catch. The standard
+          remedy is a NotAction list exempting iam:*, organizations:*,
+          cloudfront:*, route53:*, support:* and sts:* from the deny.
+      - id: b
+        text: "Everything — an SCP with Effect Deny and Action * blocks all access to the account"
+        correct: false
+        why: >
+          The condition scopes the deny to requests outside the two regions. A
+          deny without a condition would indeed block everything.
+        constraint_flip: >
+          Exactly what a deliberately quarantined account looks like — a
+          deny-all SCP is the standard way to freeze an account during an
+          incident.
+      - id: c
+        text: "Nothing — SCPs only filter permissions that were already granted, so a deny in an SCP is redundant"
+        correct: false
+        why: >
+          SCPs filter, and an explicit deny inside one is absolutely effective:
+          it removes the permission from the ceiling regardless of what the
+          account grants.
+        constraint_flip: >
+          The "SCPs only filter" instinct is right about Allow statements — an
+          Allow in an SCP grants nothing on its own, and that is the half
+          people usually get wrong.
+      - id: d
+        text: "It denies the organisation's management account too, locking you out"
+        correct: false
+        why: >
+          SCPs do not apply to the management account, which is one reason to
+          keep no workloads in it.
+        constraint_flip: >
+          If the workload lived in the management account, no SCP would
+          constrain it at all — which is precisely the argument for moving it
+          out.
+    hints:
+      - text: >
+          Which AWS services do you call without ever choosing a region?
+      - text: >
+          Think about what happens to an iam:CreateRole call under this
+          condition.
+    debrief: >
+      Region-deny SCPs are standard and have one standard trap. Global service
+      endpoints are regional under the hood, and denying their region denies
+      the service.
+
+  - id: the-humans
+    prompt: >
+      The developer created an IAM user because getting a role was slow. What
+      removes the reason rather than the symptom?
+    points: 10
+    options:
+      - id: a
+        text: "IAM Identity Center with permission sets, so developers get short-lived credentials for the accounts they need, self-service"
+        correct: true
+        why: >
+          People create long-lived users when the sanctioned path is slower
+          than the unsanctioned one. Identity Center makes the sanctioned path
+          the fast one, and its credentials expire.
+      - id: b
+        text: "An SCP denying iam:CreateUser across the organisation"
+        correct: false
+        why: >
+          It is a good control and it is only half the fix — it closes the exit
+          without opening a door, which produces a ticket queue and a more
+          creative workaround.
+        constraint_flip: >
+          Pair it with Identity Center and it becomes exactly right: the
+          workaround is blocked *and* unnecessary.
+      - id: c
+        text: "A quarterly access review that finds and removes unused IAM users"
+        correct: false
+        why: >
+          Six weeks of undetected admin access is the problem; a quarterly
+          review has a worse detection window than the audit that found this.
+        constraint_flip: >
+          Reviews are the right mechanism for permissions that must persist and
+          drift — third-party integrations, service accounts that genuinely
+          cannot federate.
+      - id: d
+        text: "Mandatory MFA on all IAM users"
+        correct: false
+        why: >
+          It hardens a credential that should not exist. The user was created
+          by someone who could also configure its MFA.
+        constraint_flip: >
+          Non-negotiable for the small set of break-glass users that must
+          remain — root and emergency access.
+    hints:
+      - text: >
+          Ask why the unsanctioned path was chosen. Controls that ignore the
+          answer get routed around.
+    debrief: >
+      Guardrails fail when the compliant path is slower than the shortcut. Make
+      the short-lived credential the fastest one to obtain.
+
+  - id: detect-too
+    prompt: >
+      Prevention is in place. What single detection do you add so the next
+      novel gap is found in hours rather than weeks?
+    points: 10
+    options:
+      - id: a
+        text: "An organisation trail delivering to a dedicated log archive account, with an alert on IAM principal creation and on policy attachment"
+        correct: true
+        why: >
+          One trail covering every account, written where the accounts being
+          audited cannot alter it, alerting on the actions that change who can
+          do what. It is the detection that catches gaps you did not predict.
+      - id: b
+        text: "Per-account CloudTrail with alerts configured in each account"
+        correct: false
+        why: >
+          Eleven configurations that drift independently, and logs stored in
+          the account an attacker would already control.
+        constraint_flip: >
+          Per-account trails still matter for teams that need their own data
+          events at their own retention — as an addition to the org trail, not
+          a replacement.
+      - id: c
+        text: "AWS Config rules checking for IAM users without MFA"
+        correct: false
+        why: >
+          A specific check for a specific known issue. It would not have found
+          the region problem, and it will not find the next unknown one.
+        constraint_flip: >
+          Config is exactly right for continuous compliance against a defined
+          standard — proving encryption or tagging across every account,
+          forever.
+      - id: d
+        text: "GuardDuty enabled in all accounts"
+        correct: false
+        why: >
+          Valuable, and tuned to threat signatures rather than to
+          policy-boundary drift. Creating an admin user is not, by itself,
+          suspicious to it.
+        constraint_flip: >
+          It is the better answer if the question had been about credential
+          misuse — GuardDuty would flag the anomalous region activity from an
+          instance role well before a human read a log.
+    hints:
+      - text: >
+          Where should the logs live so that compromising an account does not
+          compromise its evidence?
+    debrief: >
+      Prevention handles the failure modes you thought of. A centralised,
+      tamper-resistant trail with alerts on identity change handles the ones
+      you did not.
+
+reference:
+  summary: >
+    Set the ceiling with an SCP, make the compliant credential path the fastest
+    one with Identity Center, and back both with an organisation trail written
+    to an account the audited accounts cannot touch.
+  decisions:
+    - label: "The preventive control"
+      choice: "Region-deny SCP on the sandbox OU — binds administrators and root"
+    - label: "The SCP detail"
+      choice: "Exempt global services (iam, organizations, cloudfront, route53, sts, support)"
+    - label: "The reason behind the behaviour"
+      choice: "IAM Identity Center permission sets — self-service, short-lived"
+    - label: "The detection"
+      choice: "Organisation trail to a log archive account, alerting on identity change"
+
+reference_links:
+  - label: "Service control policies"
+    url: "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html"
+  - label: "AWS global condition context keys"
+    url: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html"

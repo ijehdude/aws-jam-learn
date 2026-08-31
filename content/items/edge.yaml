@@ -1,0 +1,949 @@
+# Module 12 — Edge Services.
+
+- id: edge-oac-01
+  type: scenario
+  module: edge
+  domain: secure
+  concepts: [oac, cloudfront, s3-access-control]
+  difficulty: medium
+  stem: >
+    A team fronts their public S3 bucket with CloudFront and attaches a WAF.
+    The bucket remains public because "CloudFront needs to read it". What is
+    the finding?
+  options:
+    - id: a
+      text: "The WAF, rate limits and logging are all bypassable via the bucket URL — use Origin Access Control"
+      correct: true
+      why: >
+        Anyone who learns the bucket URL goes around the CDN entirely. OAC lets
+        CloudFront read a private bucket, so the distribution becomes the only
+        path in and the controls attached to it actually apply.
+    - id: b
+      text: "No finding — CloudFront does require the bucket to be readable"
+      correct: false
+      why: >
+        Origin Access Control exists precisely so CloudFront can read a bucket
+        that is not public.
+      constraint_flip: >
+        Public readability genuinely is required when the bucket is serving a
+        static website through the S3 website endpoint, which CloudFront treats
+        as a custom origin rather than an S3 origin.
+    - id: c
+      text: "Add a bucket policy allowing the CloudFront service principal"
+      correct: false
+      why: >
+        Half the answer, and dangerous alone — without an AWS:SourceArn
+        condition it grants access to the CloudFront service, meaning anyone's
+        distribution could be pointed at your bucket.
+      constraint_flip: >
+        That policy *is* the right one once the SourceArn condition pins it to
+        your distribution — which is what OAC's generated policy includes.
+    - id: d
+      text: "Enable S3 access logging so bypasses are recorded"
+      correct: false
+      why: >
+        Logging records the bypass rather than preventing it.
+      constraint_flip: >
+        Access logging is genuinely valuable for confirming, after OAC is in
+        place, that nothing is still reaching the bucket directly.
+  explanation: >
+    Controls on a bypassable path are documentation, not controls. OAC plus
+    Block Public Access makes the distribution the only route in.
+  reference:
+    - label: "Restricting access to an S3 origin"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html"
+  variants: 2
+
+- id: edge-cache-key-02
+  type: scenario
+  module: edge
+  domain: cost
+  concepts: [cache-key, cloudfront, cache-behaviour]
+  difficulty: medium
+  stem: >
+    A static marketing site behind CloudFront has a 4% cache hit rate. The
+    distribution forwards all cookies because the site sets an analytics
+    cookie. What do you change?
+  options:
+    - id: a
+      text: "Stop forwarding cookies — the analytics cookie does not change the response"
+      correct: true
+      why: >
+        An analytics cookie is unique per visitor, so forwarding it makes every
+        request a distinct cache key populated once and never requested again.
+        The cookie is read by browser JavaScript and never changes the bytes
+        CloudFront serves.
+    - id: b
+      text: "Increase the TTL so objects stay cached longer"
+      correct: false
+      why: >
+        Each key has exactly one requester. A longer TTL retains entries nobody
+        will ask for again.
+      constraint_flip: >
+        Raising the TTL is exactly right when the key is already narrow and
+        objects are expiring sooner than the content changes.
+    - id: c
+      text: "Add origin shield to reduce origin requests"
+      correct: false
+      why: >
+        It reduces origin load without fixing the fragmentation, so you pay for
+        a shield layer serving a cache that cannot hit.
+      constraint_flip: >
+        Origin shield is right when the hit rate is healthy but a long-tail
+        catalogue produces many independent edge misses for the same object.
+    - id: d
+      text: "Move the assets to S3 and serve them directly"
+      correct: false
+      why: >
+        That removes the CDN, and with it the edge TLS termination, the
+        backbone and the cheaper egress.
+      constraint_flip: >
+        Serving directly from S3 is defensible for a purely internal tool with
+        no external users, where the CDN adds cost for no benefit.
+  explanation: >
+    Every forwarded header, cookie and query string becomes part of the cache
+    key. Forward nothing by default, and add each value only when you can say
+    how the response differs.
+  reference:
+    - label: "Controlling the cache key"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html"
+  variants: 2
+
+- id: edge-cf-vs-ga-03
+  type: scenario
+  module: edge
+  domain: performant
+  concepts: [global-accelerator, cloudfront]
+  difficulty: medium
+  stem: >
+    A multiplayer game server uses UDP, needs sub-second failover between two
+    Regions, and players' firewalls require a fixed IP allow-list. Which
+    service?
+  options:
+    - id: a
+      text: "Global Accelerator with Network Load Balancer endpoints in both Regions"
+      correct: true
+      why: >
+        It handles any TCP or UDP protocol, provides two anycast IPs that never
+        change, and fails over behind those addresses at the network layer
+        rather than through DNS.
+    - id: b
+      text: "CloudFront with the game servers as custom origins"
+      correct: false
+      why: >
+        CloudFront handles HTTP and HTTPS only. UDP is not an option.
+      constraint_flip: >
+        CloudFront is the right answer the moment the traffic is HTTP and any
+        of it is cacheable — where it avoids the origin entirely rather than
+        shortening the path to it.
+    - id: c
+      text: "Route 53 failover routing with a low TTL"
+      correct: false
+      why: >
+        DNS failover is bounded by the TTL and by clients that cache longer
+        than they should, and the addresses change so there is nothing stable
+        to allow-list.
+      constraint_flip: >
+        Route 53 failover is right when a minute or two of recovery is
+        acceptable and no fixed address is required — the cheaper answer for
+        most web workloads.
+    - id: d
+      text: "An NLB with Elastic IPs in one Region"
+      correct: false
+      why: >
+        It gives static IPs and no cross-Region failover at all.
+      constraint_flip: >
+        An NLB with Elastic IPs is exactly right when the static-IP requirement
+        exists but the workload is single-Region.
+  explanation: >
+    Three phrases pick Global Accelerator: a protocol that is not HTTP, a
+    static IP to allow-list, or failover faster than DNS allows. Cacheability
+    picks CloudFront.
+  reference:
+    - label: "AWS Global Accelerator"
+      url: "https://docs.aws.amazon.com/global-accelerator/latest/dg/what-is-global-accelerator.html"
+  variants: 2
+
+- id: edge-rate-limit-04
+  type: tradeoff
+  module: edge
+  domain: secure
+  concepts: [waf, cloudfront]
+  difficulty: medium
+  priority: blast-radius
+  stem: >
+    A credential stuffing attack is hitting the login endpoint from thousands
+    of rotating addresses. Minimising impact on legitimate users is the
+    priority.
+  options:
+    - id: a
+      text: "A WAF rate-based rule scoped to the login path, with a CAPTCHA action"
+      correct: true
+      why: >
+        It works on behaviour rather than identity, so rotating addresses do
+        not help the attacker. Scoping to the path leaves normal browsing
+        untouched, and a challenge lets a shared corporate NAT through.
+    - id: b
+      text: "An IP set blocking the attacking addresses"
+      correct: false
+      why: >
+        Thousands of rotating addresses means a list you are permanently behind.
+      constraint_flip: >
+        An IP set is right for a small, stable set of known-bad sources, or
+        inverted as an allow-list for an internal admin path.
+    - id: c
+      text: "Geo-blocking the countries the traffic originates from"
+      correct: false
+      why: >
+        It blocks legitimate users in those countries and is trivially defeated
+        by a VPN.
+      constraint_flip: >
+        Geo matching is right when you genuinely do not serve a country at all
+        — reducing surface rather than stopping a determined attacker.
+    - id: d
+      text: "A rate-based rule applied to the whole distribution"
+      correct: false
+      why: >
+        It punishes normal browsing, and a page load making many requests can
+        trip a limit set for login attempts.
+      constraint_flip: >
+        A distribution-wide rate limit is a reasonable coarse backstop set very
+        high — a last defence against a crawler, not a response to this attack.
+  explanation: >
+    Rate-based rules count per source over a five-minute window. Scope them to
+    the path being abused and prefer a challenge over an outright block where
+    shared addresses are likely.
+  reference:
+    - label: "WAF rate-based rules"
+      url: "https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-type-rate-based.html"
+  variants: 2
+
+- id: edge-transfer-cost-05
+  type: mcq
+  module: edge
+  domain: cost
+  concepts: [cloudfront, oac]
+  difficulty: easy
+  stem: >
+    A public S3 bucket serves assets directly to the internet at significant
+    data transfer cost. Why does putting CloudFront in front reduce the bill
+    even before any cache hits?
+  options:
+    - id: a
+      text: "Transfer from S3 to CloudFront is free, and CloudFront's egress rate is lower than S3's"
+      correct: true
+      why: >
+        The origin fetch costs nothing and the customer-facing gigabyte is
+        billed at the cheaper CloudFront rate. Cache hits then remove origin
+        requests on top of that.
+    - id: b
+      text: "CloudFront compresses all responses automatically"
+      correct: false
+      why: >
+        CloudFront can compress, and it is a separate setting rather than the
+        reason the arithmetic changes.
+      constraint_flip: >
+        Compression is a genuine and additional saving worth enabling — it just
+        is not what makes the base rate cheaper.
+    - id: c
+      text: "S3 charges per request and CloudFront does not"
+      correct: false
+      why: >
+        Both charge per request. The difference is in the transfer rate and the
+        free origin fetch.
+      constraint_flip: >
+        Request cost does matter for a bucket serving millions of tiny objects,
+        where caching removes most of the origin requests.
+    - id: d
+      text: "CloudFront caches at the browser rather than at the edge"
+      correct: false
+      why: >
+        Browser caching is controlled by Cache-Control headers and is
+        independent of whether a CDN is present.
+      constraint_flip: >
+        Browser caching is a real and free additional layer — setting a sensible
+        max-age removes requests before they reach the edge at all.
+  explanation: >
+    Serving public assets directly from S3 is the expensive path. The CDN is
+    cheaper per gigabyte before caching is considered, and Origin Access
+    Control should go on at the same time.
+  reference:
+    - label: "CloudFront pricing considerations"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Introduction.html"
+  variants: 2
+
+- id: edge-hybrid-06
+  type: scenario
+  module: edge
+  domain: secure
+  concepts: [hybrid-edge, local-zone]
+  difficulty: medium
+  stem: >
+    A hospital's imaging system must process scans where the patient data never
+    leaves the hospital's premises, while the rest of the workflow uses AWS.
+    What fits?
+  options:
+    - id: a
+      text: "AWS Outposts in the hospital data centre"
+      correct: true
+      why: >
+        AWS-managed hardware physically on site, running EC2 and S3 locally with
+        the same APIs, so the imaging data is processed in the building while
+        the rest of the workflow uses the parent Region.
+    - id: b
+      text: "A Local Zone in the nearest city"
+      correct: false
+      why: >
+        A Local Zone is an AWS facility. The data would still leave the
+        premises, which is the requirement.
+      constraint_flip: >
+        A Local Zone is right when the requirement is *latency* to a metro area
+        rather than residency within a building.
+    - id: c
+      text: "A Region with data residency guarantees"
+      correct: false
+      why: >
+        Regional residency satisfies a country-level requirement. This one is
+        stated at building level, which no Region can meet.
+      constraint_flip: >
+        A specific Region is exactly right for a country-level residency
+        requirement — the far more common case.
+    - id: d
+      text: "A Wavelength Zone with the hospital's mobile operator"
+      correct: false
+      why: >
+        Wavelength puts compute inside a mobile network for 5G device latency.
+        It is neither on the premises nor about residency.
+      constraint_flip: >
+        Wavelength is right when the clients are mobile devices on 5G and the
+        latency budget is a few milliseconds.
+  explanation: >
+    Residency and latency requirements sound similar and have completely
+    different answers. Outposts is the only one of the three that keeps data in
+    a specific building.
+  reference:
+    - label: "AWS Outposts"
+      url: "https://docs.aws.amazon.com/outposts/latest/userguide/what-is-outposts.html"
+  variants: 2
+
+- id: edge-dynamic-cdn-07
+  type: mcq
+  module: edge
+  domain: performant
+  concepts: [cloudfront, edge-location]
+  difficulty: medium
+  stem: >
+    A team says a CDN is pointless because their API is entirely dynamic and
+    personalised. What are they leaving on the table?
+  options:
+    - id: a
+      text: "TLS terminating at the edge and the rest of the journey on the AWS backbone"
+      correct: true
+      why: >
+        A handshake completing a few milliseconds away rather than a hundred is
+        most of the perceived latency for a distant user, and it applies to
+        entirely uncacheable content.
+    - id: b
+      text: "Automatic caching of personalised responses per user"
+      correct: false
+      why: >
+        Per-user caching would require a per-user cache key, which gives no
+        reuse. That is not the benefit.
+      constraint_flip: >
+        Per-user caching does work where a user makes the same request
+        repeatedly in a session — a rare shape, and it needs a deliberate key.
+    - id: c
+      text: "Reduced origin compute cost from cache hits"
+      correct: false
+      why: >
+        With nothing cacheable there are no hits, so no origin requests are
+        avoided.
+      constraint_flip: >
+        Origin offload is the main benefit the moment any part of the response
+        can be cached — often the shell, with the personal part fetched
+        separately.
+    - id: d
+      text: "Free data transfer out to the internet"
+      correct: false
+      why: >
+        CloudFront egress is cheaper than the origin's, not free.
+      constraint_flip: >
+        Transfer *from the origin to CloudFront* genuinely is free, which is
+        why fronting an S3 bucket reduces cost before any caching.
+  explanation: >
+    Caching is one of three benefits. Edge TLS termination and the AWS backbone
+    apply regardless of cacheability, and for distant users they are often the
+    larger win.
+  reference:
+    - label: "How CloudFront delivers content"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowCloudFrontWorks.html"
+  variants: 2
+
+- id: edge-invalidation-08
+  type: mcq
+  module: edge
+  domain: cost
+  concepts: [cloudfront, cache-behaviour]
+  difficulty: medium
+  stem: >
+    A deployment pipeline runs a wildcard CloudFront invalidation on every
+    release. What does that suggest, and what replaces it?
+  options:
+    - id: a
+      text: "A versioning problem — content-hashed filenames with a long TTL remove the need"
+      correct: true
+      why: >
+        A file whose name changes when its content changes is a new URL, so a
+        deployment publishes new objects and the old ones expire naturally. No
+        invalidation, and a one-year TTL becomes safe.
+    - id: b
+      text: "Nothing — invalidation is the intended deployment mechanism"
+      correct: false
+      why: >
+        It is a corrective tool. Wildcard invalidations are slow, billed beyond
+        a free monthly allowance, and briefly drop the hit rate to zero.
+      constraint_flip: >
+        Invalidation genuinely is the right tool for an unplanned correction —
+        pulling a page that should not have been published.
+    - id: c
+      text: "The TTL is too long and should be reduced"
+      correct: false
+      why: >
+        A shorter TTL trades hit rate for freshness on every object, when
+        versioned filenames give both.
+      constraint_flip: >
+        A short TTL is right for content that genuinely changes unpredictably
+        at the same URL — a price feed or a status page.
+    - id: d
+      text: "The origin is misconfigured and should send no-cache headers"
+      correct: false
+      why: >
+        That disables caching entirely, which is a larger version of the same
+        mistake.
+      constraint_flip: >
+        no-cache is correct for genuinely per-request responses — an
+        authenticated API where a stale answer would be wrong.
+  explanation: >
+    Invalidation is a last resort. Content-hashed filenames make a deployment
+    publish new URLs, so nothing needs clearing and TTLs can be very long.
+  reference:
+    - label: "Invalidating files"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Invalidation.html"
+  variants: 2
+
+- id: edge-waf-count-mode-09
+  type: mcq
+  module: edge
+  domain: secure
+  concepts: [waf, cloudfront]
+  difficulty: medium
+  stem: >
+    A team is about to enable several WAF managed rule groups on a production
+    distribution. What should they do first?
+  options:
+    - id: a
+      text: "Run every group in count mode and read a week of sampled requests"
+      correct: true
+      why: >
+        Managed rules generate false positives against real applications. Count
+        mode records what would have been blocked without blocking it, so the
+        exceptions can be written before anyone is locked out.
+    - id: b
+      text: "Enable them in block mode during a low-traffic window"
+      correct: false
+      why: >
+        Low traffic means fewer samples and a smaller chance of discovering the
+        false positive before it matters.
+      constraint_flip: >
+        A low-traffic window is the right time to enable something already
+        validated in count mode, where the risk is a deployment error rather
+        than a rule error.
+    - id: c
+      text: "Attach the rules to the ALB instead, where they can be tested"
+      correct: false
+      why: >
+        Attaching behind a bypassable CDN weakens the control and does not make
+        testing safer.
+      constraint_flip: >
+        WAF on an ALB is exactly right when there is no CloudFront distribution
+        — an internal application reached directly.
+    - id: d
+      text: "Enable only the rules that match known attacks against the application"
+      correct: false
+      why: >
+        Reasonable in principle, and it presumes you already know which rules
+        would fire — which is what count mode tells you.
+      constraint_flip: >
+        Selective enabling is the right end state once count mode has shown
+        which groups are noisy against your traffic.
+  explanation: >
+    Count first, read the samples, then block. It is the same instinct as a
+    change set in CloudFormation: see what would happen before it happens.
+  reference:
+    - label: "AWS WAF managed rule groups"
+      url: "https://docs.aws.amazon.com/waf/latest/developerguide/waf-managed-rule-groups.html"
+  variants: 2
+
+- id: edge-latency-order-10
+  type: ordering
+  module: edge
+  domain: performant
+  concepts: [cloudfront, global-accelerator, hybrid-edge, local-zone]
+  difficulty: medium
+  stem: >
+    Users in a distant country report slow page loads. Arrange the remedies you
+    would consider, from cheapest and most likely to work to most expensive.
+  constraint_flip: >
+    If the complaint is data residency rather than latency, the order inverts
+    entirely — none of the first four helps, and Outposts or a specific Region
+    becomes the only answer. The two requirements sound similar and share none
+    of their solutions.
+  steps:
+    - id: application
+      text: "Fix the application: fewer sequential round trips"
+      why: >
+        Twenty sequential calls at 50 ms each is a second of application design.
+        No amount of moving hardware closer removes it.
+    - id: cloudfront
+      text: "Put CloudFront in front"
+      why: >
+        TLS terminates at the edge and the rest rides the AWS backbone, which
+        helps even when nothing is cacheable — and caching helps more.
+    - id: cachekey
+      text: "Narrow the cache key so content is actually cacheable"
+      why: >
+        A CDN with a 4% hit rate gives you the backbone benefit and none of the
+        caching benefit. This is usually one forwarded cookie.
+    - id: accelerator
+      text: "Add Global Accelerator for the uncacheable or non-HTTP paths"
+      why: >
+        It shortens the path to the origin for traffic CloudFront cannot cache
+        or cannot carry — at a per-gigabyte premium.
+    - id: region
+      text: "Deploy a second Region"
+      why: >
+        Only when users genuinely need low-latency writes nearby. It is a
+        permanent operational cost, not a configuration change.
+  explanation: >
+    Most latency complaints resolve in the first three steps. Arriving at a
+    second Region without passing through them usually means the wrong problem
+    was diagnosed.
+  reference:
+    - label: "Amazon CloudFront"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Introduction.html"
+  variants: 0
+
+- id: edge-functions-11
+  type: mcq
+  module: edge
+  domain: cost
+  concepts: [edge-compute, cache-key, cloudfront]
+  difficulty: medium
+  stem: >
+    You need to strip tracking query parameters from every request before the
+    cache is consulted, to stop campaign links fragmenting the cache. Which
+    edge compute option?
+  options:
+    - id: a
+      text: "A CloudFront Function"
+      correct: true
+      why: >
+        It is a fast, network-free transformation of the request — exactly what
+        CloudFront Functions are for, running in under a millisecond at every
+        edge location for roughly a sixth of the Lambda@Edge cost.
+    - id: b
+      text: "Lambda@Edge on viewer request"
+      correct: false
+      why: >
+        It would work and costs considerably more for logic that needs no
+        network access and no heavy runtime.
+      constraint_flip: >
+        Lambda@Edge is the right choice the moment the logic must call
+        something — an authorisation lookup or a personalisation service.
+    - id: c
+      text: "A Lambda function at the origin"
+      correct: false
+      why: >
+        By then the cache has already been consulted, so the fragmentation has
+        already happened.
+      constraint_flip: >
+        Origin-side logic is right for anything that must run once per genuine
+        origin request rather than once per viewer request.
+    - id: d
+      text: "A cache policy that ignores all query strings"
+      correct: false
+      why: >
+        That would also ignore query strings that legitimately select content —
+        a page number or a product filter.
+      constraint_flip: >
+        Ignoring all query strings is exactly right for a path where none of
+        them ever changes the response — a static asset directory.
+  explanation: >
+    Normalising the cache key at the edge — stripping tracking parameters and
+    sorting the rest — can move a hit rate by tens of points for a fraction of
+    a penny per million requests.
+  reference:
+    - label: "CloudFront Functions"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-functions.html"
+  variants: 2
+
+- id: edge-alb-origin-12
+  type: mcq
+  module: edge
+  domain: secure
+  concepts: [oac, cloudfront, waf]
+  difficulty: hard
+  stem: >
+    An internet-facing ALB sits behind CloudFront. How do you stop clients
+    reaching the ALB directly and bypassing the WAF?
+  options:
+    - id: a
+      text: "A secret custom header added by CloudFront and required by a listener rule, plus the CloudFront prefix list on the security group"
+      correct: true
+      why: >
+        The prefix list narrows the network to CloudFront, and the header proves
+        it is *your* distribution rather than anyone's. Either alone leaves a
+        gap; together they close it.
+    - id: b
+      text: "Origin Access Control on the ALB origin"
+      correct: false
+      why: >
+        OAC applies to S3 and a few other AWS origins. There is no OAC for a
+        custom ALB origin.
+      constraint_flip: >
+        OAC is exactly the right mechanism when the origin is an S3 bucket —
+        which is the far more common case for this question.
+    - id: c
+      text: "Make the ALB internal and use a private origin"
+      correct: false
+      why: >
+        CloudFront cannot reach an internal ALB without VPC origins configured,
+        and where that is available it is a heavier change than a header check.
+      constraint_flip: >
+        A private origin genuinely is the strongest answer where CloudFront VPC
+        origins are available — no public ALB at all.
+    - id: d
+      text: "Restrict the ALB security group to the CloudFront prefix list alone"
+      correct: false
+      why: >
+        That permits every CloudFront distribution, including one an attacker
+        creates pointing at your ALB.
+      constraint_flip: >
+        The prefix list alone is adequate when combined with authorisation the
+        ALB itself enforces — an OIDC listener rule, for instance.
+  explanation: >
+    The prefix list is a network control and the header is an identity one.
+    Neither is sufficient alone, and the pair is the standard pattern for a
+    custom origin.
+  reference:
+    - label: "Restricting access to an ALB origin"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html"
+  variants: 2
+
+- id: edge-signed-url-13
+  type: mcq
+  module: edge
+  domain: secure
+  concepts: [cloudfront, oac]
+  difficulty: medium
+  stem: >
+    A video platform must serve paid content only to subscribers. A player
+    fetches hundreds of segment files per video. What do you use?
+  options:
+    - id: a
+      text: "Signed cookies, covering the path pattern for that video"
+      correct: true
+      why: >
+        A signed cookie authorises many files matching a pattern, so the player
+        fetches every segment without a separate signature per file.
+    - id: b
+      text: "A signed URL per segment"
+      correct: false
+      why: >
+        Hundreds of signatures per video, regenerated as they expire, for
+        something one cookie covers.
+      constraint_flip: >
+        A signed URL is exactly right for a single file with an expiry — a
+        download link emailed to a customer.
+    - id: c
+      text: "A WAF rule checking a session header"
+      correct: false
+      why: >
+        WAF inspects requests against rules; it has no view of whether a
+        particular user has paid for a particular video.
+      constraint_flip: >
+        WAF is the right layer for coarse protections around the same content —
+        rate limiting, geo restrictions, bot control.
+    - id: d
+      text: "Origin Access Control on the bucket"
+      correct: false
+      why: >
+        OAC stops anyone bypassing CloudFront. It says nothing about which
+        viewers may fetch which content.
+      constraint_flip: >
+        OAC is necessary alongside this — without it the segments are readable
+        directly from S3 and the signatures are irrelevant.
+  explanation: >
+    Signed URL for one file, signed cookie for many. Both carry an expiry, and
+    both assume your application decides who is allowed before signing.
+  reference:
+    - label: "Serving private content"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/PrivateContent.html"
+  variants: 2
+
+- id: edge-shield-14
+  type: mcq
+  module: edge
+  domain: secure
+  concepts: [shield, waf]
+  difficulty: easy
+  stem: >
+    What does Shield Advanced provide that Shield Standard does not?
+  options:
+    - id: a
+      text: "Application-layer detection, a response team, and cost protection against attack-driven scaling"
+      correct: true
+      why: >
+        Standard covers common network and transport layer attacks for everyone
+        at no cost. Advanced adds layer 7 detection, the DDoS Response Team, and
+        credits for scaling charges caused by an attack.
+    - id: b
+      text: "Protection against network and transport layer attacks"
+      correct: false
+      why: >
+        That is Shield Standard, which is enabled for every AWS customer
+        automatically.
+      constraint_flip: >
+        Standard is genuinely all most workloads need — the answer for anything
+        without a contractual cost to downtime.
+    - id: c
+      text: "Automatic blocking of all malicious requests"
+      correct: false
+      why: >
+        No service blocks all malicious requests. Request-level filtering is
+        WAF's job, with rules you write.
+      constraint_flip: >
+        WAF managed rule groups are the closest thing, and they need count mode
+        and tuning rather than being switched on and trusted.
+    - id: d
+      text: "A dedicated CloudFront distribution per customer"
+      correct: false
+      why: >
+        Shield does not provision distributions.
+      constraint_flip: >
+        Dedicated distributions per tenant are a real multi-tenant pattern, for
+        isolation and per-tenant certificates rather than for DDoS protection.
+  explanation: >
+    The cost protection is often what justifies Advanced: an attack that scales
+    your fleet produces a bill, and Advanced credits it back.
+  reference:
+    - label: "AWS Shield"
+      url: "https://docs.aws.amazon.com/waf/latest/developerguide/ddos-advanced-summary.html"
+  variants: 2
+
+- id: edge-hit-rate-fill-15
+  type: fill
+  module: edge
+  domain: cost
+  concepts: [cache-key, cloudfront]
+  difficulty: medium
+  stem: >
+    Which CloudFront configuration element determines whether two requests for
+    the same path share a cached response?
+  unit: concept
+  constraint_flip: >
+    If the two requests are for genuinely different content — different
+    languages, different image formats — then a wider key is correct and the
+    resulting lower hit rate is the price of serving the right thing. The key
+    is only a fault when it varies on something that does not change the
+    response.
+  answer:
+    accept: ["cache key", "the cache key", "cache key policy", "cache policy"]
+    placeholder: "a concept"
+    nearMisses:
+      - value: "ttl"
+        why: >
+          TTL decides how long an entry survives. It has no effect on whether
+          two requests map to the same entry in the first place.
+        constraint_flip: >
+          TTL is the right answer when the hit rate is low because objects
+          expire faster than they are re-requested.
+      - value: "behaviour"
+        why: >
+          A cache behaviour selects the origin and the policies for a path
+          pattern. The key itself is what varies within it.
+  explanation: >
+    The cache key. Every forwarded header, cookie and query string multiplies
+    the number of distinct entries, and a session cookie guarantees a hit rate
+    of zero.
+  reference:
+    - label: "Controlling the cache key"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html"
+  variants: 2
+
+- id: edge-review-16
+  type: multi
+  module: edge
+  domain: secure
+  concepts: [oac, waf, cache-key, cloudfront]
+  difficulty: medium
+  stem: >
+    Select the TWO findings most worth raising when reviewing an
+    internet-facing CloudFront architecture.
+  options:
+    - id: a
+      text: "The origin is directly reachable, so the WAF and rate limits can be bypassed"
+      correct: true
+      why: >
+        Controls attached to a distribution nobody has to go through are
+        documentation. This finding invalidates every other control in the
+        review.
+    - id: b
+      text: "Managed WAF rule groups were enabled in block mode without a count-mode period"
+      correct: true
+      why: >
+        Managed rules generate false positives against real applications, and
+        discovering them by locking users out is the expensive way.
+    - id: c
+      text: "The distribution uses a custom domain rather than the CloudFront domain"
+      correct: false
+      why: >
+        A custom domain with an ACM certificate is the normal and recommended
+        setup.
+      constraint_flip: >
+        The default CloudFront domain is worth flagging when it appears in
+        production links, because it prevents ever moving the CDN without
+        breaking URLs.
+    - id: d
+      text: "Static assets have a one-year TTL"
+      correct: false
+      why: >
+        With content-hashed filenames a long TTL is exactly right, and it is
+        what removes the need for invalidation.
+      constraint_flip: >
+        A one-year TTL is a genuine finding when filenames are *not* versioned,
+        because a change then requires an invalidation to take effect.
+    - id: e
+      text: "The distribution has more than one origin"
+      correct: false
+      why: >
+        Several origins behind path-based behaviours is a normal and efficient
+        design.
+      constraint_flip: >
+        Many origins become a finding when behaviours overlap ambiguously — the
+        first match wins, and a misordered default can swallow everything.
+  explanation: >
+    The bypassable origin is the finding that makes every other control
+    meaningless, and it is the one to check first.
+  reference:
+    - label: "CloudFront security best practices"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/SecurityAndPrivateContent.html"
+  variants: 2
+
+- id: edge-origin-shield-17
+  type: mcq
+  module: edge
+  domain: cost
+  concepts: [cloudfront, cache-key]
+  difficulty: hard
+  stem: >
+    A large media catalogue behind CloudFront has a healthy cache key policy
+    but a high origin request rate, because many edge locations each fetch the
+    same rarely-requested objects. What helps?
+  options:
+    - id: a
+      text: "Origin shield — an additional caching layer every edge consults before the origin"
+      correct: true
+      why: >
+        It collapses many independent edge misses for the same object into one
+        origin request, which is exactly the long-tail catalogue problem.
+    - id: b
+      text: "Narrowing the cache key further"
+      correct: false
+      why: >
+        The scenario says the key policy is already healthy. The misses are
+        distribution across edges, not fragmentation.
+      constraint_flip: >
+        Narrowing the key is the fix when the hit rate itself is low, which is
+        the far more common diagnosis.
+    - id: c
+      text: "Increasing the TTL"
+      correct: false
+      why: >
+        A longer TTL helps a little for objects that are requested again from
+        the same edge, and does nothing about a first request at each of many
+        edges.
+      constraint_flip: >
+        A longer TTL is right when objects are expiring sooner than the content
+        changes — freshness traded for hit rate.
+    - id: d
+      text: "Moving the origin to a Region closer to most users"
+      correct: false
+      why: >
+        It reduces the latency of each origin fetch without reducing how many
+        happen.
+      constraint_flip: >
+        Origin placement genuinely matters for uncacheable content, where every
+        request reaches the origin regardless.
+  explanation: >
+    Origin shield is specifically for a long-tail catalogue with many edge
+    locations. For most workloads the cache key is the lever, and shield is
+    unnecessary cost.
+  reference:
+    - label: "CloudFront origin shield"
+      url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/origin-shield.html"
+  variants: 2
+
+- id: edge-compose-18
+  type: tradeoff
+  module: edge
+  domain: performant
+  concepts: [cloudfront, global-accelerator]
+  difficulty: medium
+  priority: latency
+  stem: >
+    A platform serves a cacheable marketing site, an uncacheable HTTP API, and
+    a real-time UDP service. Latency for all three is the priority.
+  options:
+    - id: a
+      text: "CloudFront for the site and the API, Global Accelerator for the UDP service"
+      correct: true
+      why: >
+        Each hostname gets the service that fits it. CloudFront helps the API
+        through edge TLS and the backbone even with nothing cacheable, and
+        Global Accelerator is the only option that carries UDP.
+    - id: b
+      text: "Global Accelerator for all three, since it is protocol-agnostic"
+      correct: false
+      why: >
+        It would work and gives up caching entirely, so the marketing site's
+        every request reaches the origin at a per-gigabyte premium.
+      constraint_flip: >
+        Global Accelerator for everything is reasonable when nothing is
+        cacheable and a single static entry IP is required across the board.
+    - id: c
+      text: "CloudFront for all three, with the UDP service behind a custom origin"
+      correct: false
+      why: >
+        CloudFront handles HTTP and HTTPS only. UDP cannot pass through it.
+      constraint_flip: >
+        CloudFront for everything is right when all three services are HTTP —
+        the common case, and simpler to operate.
+    - id: d
+      text: "Neither — deploy to Regions near each user population instead"
+      correct: false
+      why: >
+        Several Regions is a permanent operational cost for something the edge
+        network largely solves, and it does not help the cacheable site more
+        than a CDN would.
+      constraint_flip: >
+        Multiple Regions become necessary when users need low-latency *writes*
+        nearby, which no edge service provides.
+  explanation: >
+    The two are not alternatives in a large architecture. Three hostnames,
+    three requirements, two services — the mistake is assuming one must be
+    wrong.
+  reference:
+    - label: "Global Accelerator and CloudFront"
+      url: "https://docs.aws.amazon.com/global-accelerator/latest/dg/introduction-how-it-works.html"
+  variants: 2

@@ -1,0 +1,16 @@
+module: compute
+title: "Compute — checkpoint"
+passScore: 70
+items:
+  - comp-family-choice-01
+  - comp-burstable-throttle-02
+  - comp-spot-batch-03
+  - comp-savings-plan-04
+  - comp-commitment-order-05
+  - comp-lambda-fit-06
+  - comp-lambda-limit-07
+  - comp-placement-cluster-08
+  - comp-ami-baking-09
+  - comp-fargate-vs-ec2-11
+  - comp-idle-fleet-13
+  - comp-capacity-reservation-15
